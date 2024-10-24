@@ -66,14 +66,14 @@ class StandingDog:
             self.imu_gyro = self.mj_data.sensor("imu_gyro").data.astype(np.double)
             self.imu_quat_wxyz = self.mj_data.sensor("imu_quat").data.astype(np.double)  # w, x, y, z
             imu_quat_xyzw = np.roll(self.imu_quat_wxyz, -1)
-            self.imu_euler = Rotation.from_quat(imu_quat_xyzw).as_euler("yxz")
+            self.imu_euler = Rotation.from_quat(imu_quat_xyzw).as_euler("xyz")
             self.frame_vel = self.mj_data.sensor("frame_vel").data.astype(np.double)
             self.frame_pos = self.mj_data.sensor("frame_pos").data.astype(np.double)
             """
             self.render_points()
             self.viewer.sync()
 
-    def lqr_control(self, sim_time=5):
+    def lqr_pendulum_robot(self, sim_time=5):
         """
         将轮足机器人假设为一阶倒立摆，利用lqr控制轮足机器人
         x1,x2,x3,x4分别为位置、速度、角度、角速度
@@ -83,21 +83,22 @@ class StandingDog:
         # 质心与两个轮子中心的距离
         d = np.linalg.norm(com- wheels_com)
         # 两个轮子的质量
-        M = wheels_mass
+        m = wheels_mass
+        R = 0.0859/2 # 轮子半径
         # 机器狗的质量
-        m = total_mass
+        M = total_mass
         b_1 = 0.02 #轮子滚动阻尼
         b_2 = 0.2 # frictionloss="0.2"
         I = self.robot_inertia #TODO 机器狗的转动惯量不确定是否正确
         g = self.model.opt.gravity[2]
 
-        N = (M+m)*(I +m*(d**2)) - (m**2)*(d**2)
+        N = (m+M)*(I +M*(d**2)) - (M**2)*(d**2)
 
         A = np.array([[0, 1, 0, 0],
-                    [0, -(I + m*(d**2))*b_1/N, -(m**2)*(d**2)*g/N, b_2*m*d/N],
+                    [0, -(I + M*(d**2))*b_1/N, -(M**2)*(d**2)*g/N, b_2*M*d/N],
                     [0, 0, 0, 1],
                     [0, m*d*b_1/N, (M+m)*m*g*d/N, -b_2*(M+m)/N]])
-        B = np.array([[0], [(I + m*(d**2))/N], [0], [-m*d/N]])/0.0859 # NOTE: 力到电机扭矩的转换关系 
+        B = np.array([[0], [(I + m*(d**2))/N], [0], [-m*d/N]])/R # NOTE: 力到电机扭矩的转换关系 
         C = np.array([[1, 0, 0, 0],
                     [0, 0, 1, 0]])
         D = np.array([[0], [0]])
@@ -154,6 +155,129 @@ class StandingDog:
             self.render_points()
             self.viewer.sync()
 
+    def lqr_two_wheeled_robot(self, sim_time=5):
+        """
+        两轮平衡车模型，控制机器狗
+        x1,x2,x3,x4, x5, x6分别为位置、速度、角度、角速度, 偏航角，偏航角速度
+        """
+        com, total_mass = self.com
+        wheels_com, wheels_mass = self.wheels_com
+        # 质心与两个轮子中心的距离
+        L = np.linalg.norm(com- wheels_com)
+        # 轮子半径
+        R = 0.0859/2
+        # 两个轮子之间的距离
+        D = np.linalg.norm(self.mj_data.subtree_com[self.R_wheel_id[0]]
+                           - self.mj_data.subtree_com[self.R_wheel_id[1]])
+        # 机器狗的质量
+        M = total_mass
+        # 两个轮子的质量
+        m = wheels_mass
+        g = -self.model.opt.gravity[2]
+        J_w = self.model.body_inertia[self.R_wheel_id[0]][0] #TODO: 轮子关于轴的转动惯量
+        J_p = self.robot_inertia #TODO: 机器狗关于轴的转动惯量
+        J_d = 2*(J_w + self.model.body_mass[self.R_wheel_id[0]] * (D/2)**2 ) #两个轮子关于轴中心垂直于轴的转动惯量
+        print(f"L={L}, R={R}, D={D}, M={M}, m={m}, g={g}, J_w={J_w}, J_p={J_p}, J_d={J_d}")
+        """
+            A_1 * x_diff = A_2 * x + B_1 * u
+            x_diff = A_1^(-1) * A_2 * x + A_1^(-1) * B_1 * u
+        """
+
+        A_1 = np.array([[1, 0, 0, 0, 0, 0],
+                        [0, M+2*m+2*J_w/R**2, 0, M*L, 0, 0],
+                        [0, 0, 1, 0, 0, 0],
+                        [0, -2*L*(m+J_w/R**2), 0, J_p, 0, 0],
+                        [0, 0, 0, 0, 1, 0],
+                        [0, 0, 0, 0, 0, D*m + 2*J_d/D +D*J_w/R**2]
+                        ])
+        A_2 = np.array([[0, 1, 0, 0, 0, 0],
+                        [0, 0, 0, 0, 0, 0],
+                        [0, 0, 0, 1, 0, 0],
+                        [0, 0, M*g*L, 0, 0, 0],
+                        [0, 0, 0, 0, 0, 1],
+                        [0, 0, 0, 0, 0, 0]
+                        ])
+        B_1 = np.array([[0, 0], 
+                        [1/R, 1/R],
+                        [0, 0],
+                        [-(1+1/R), -(1+1/R)],
+                        [0, 0],
+                        [1/R, 1/R]
+                        ])
+        A = np.linalg.inv(A_1).dot(A_2)
+        B = np.linalg.inv(A_1).dot(B_1)
+        Q = np.diag([1000, 1000, 1, 1, 0, 0])
+        R = np.array([[1, 0],
+                      [0, 1]])
+        print(f"A=\n{A}, B=\n{B}, Q=\n{Q}, R=\n{R}")
+        K, S, E = control.lqr(A, B, Q, R)
+
+        imu_gyro = self.mj_data.sensor("imu_gyro").data.astype(np.double)
+        imu_quat_wxyz = self.mj_data.sensor("imu_quat").data.astype(np.double)  # w, x, y, z
+        imu_quat_xyzw = np.roll(imu_quat_wxyz, -1)
+        imu_euler = Rotation.from_quat(imu_quat_xyzw).as_euler("xyz")
+        frame_vel = self.mj_data.qvel[self.R_wheel_id[0]]
+        wheels_com, _ = self.wheels_com
+        frame_pos = wheels_com[0]
+        
+        x0_1 = frame_pos
+        x0_2 = frame_vel
+        x0_3 = 0
+        x0_4 = 0
+        x0_5 = imu_euler[0]
+        x0_6 = imu_gyro[0]
+        last_vertical_angle = 0
+        start_time = self.mj_data.time
+        while self.mj_data.time - start_time < sim_time:
+            mj.mj_step(self.model, self.mj_data)
+            imu_gyro = self.mj_data.sensor("imu_gyro").data.astype(np.double)
+            imu_quat_wxyz = self.mj_data.sensor("imu_quat").data.astype(np.double)  # w, x, y, z
+            imu_quat_xyzw = np.roll(imu_quat_wxyz, -1)
+            imu_euler = Rotation.from_quat(imu_quat_xyzw).as_euler("xyz")
+            frame_vel = self.mj_data.qvel[self.R_wheel_id[0]]
+            com, total_mass = self.com
+            wheels_com, _ = self.wheels_com
+            frame_pos = wheels_com[0]
+            com2wheel_angle = compute_angle(com, wheels_com, axis="x")
+            vertical_angle = np.pi / 2 - com2wheel_angle - 0.075
+            vertical_angle_diff = vertical_angle - last_vertical_angle
+            last_vertical_angle = vertical_angle
+
+            x_1, x_2, x_3, x_4, x_5, x_6 = frame_pos - x0_1, frame_vel - x0_2, vertical_angle - x0_3, vertical_angle_diff - x0_4, imu_euler[0] - x0_5, imu_gyro[0] - x0_6
+            x = np.array([x_1, x_2, x_3, x_4, x_5, x_6])
+            print(f"x={x}")
+            u = -K.dot(x)
+            imu_euler_str = np.array2string(imu_euler, precision=3, separator=',', suppress_small=True)
+            imu_gyro_str = np.array2string(imu_gyro, precision=3, separator=',', suppress_small=True)
+            print(f"imu_euler={imu_euler_str}, imu_gyro={imu_gyro_str}")
+            # 保持锁定关节的位置和速度
+            for idx in range(12 + 4):
+                torqe_kp, torqe_kd = 100.0, 1.0
+                # if wheel actuator
+                if idx in self.wheel_idx[2:]:        
+                    self.mj_data.ctrl[idx] = u[0]
+                # if leg actuator     
+                elif idx in self.knee_idx[:2]:
+                    self.mj_data.ctrl[idx] = torqe_kp * (
+                        self.default_joint_pos[idx]
+                        - self.mj_data.qpos[idx + Floating_base_pos_offset]
+                    ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
+                elif idx in self.hip_idx[:2]:
+                    self.mj_data.ctrl[idx] = torqe_kp * (
+                        self.default_joint_pos[idx]
+                        - self.mj_data.qpos[idx + Floating_base_pos_offset]
+                    ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
+                else:
+                    self.mj_data.ctrl[idx] = torqe_kp * (
+                        self.default_joint_pos[idx]
+                        - self.mj_data.qpos[idx + Floating_base_pos_offset]
+                    ) + torqe_kd * (0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
+            self.render_points()
+            self.viewer.sync()
+
+        
+                      
+        
 
     def pid_control(self, sim_time=5):
         xangle_error_val = 0
@@ -413,6 +537,6 @@ def render_sphere(
 
 if __name__ == "__main__":
     dog = StandingDog()
-    dog.lqr_control(sim_time=30)
+    dog.lqr_two_wheeled_robot(sim_time=30)
     dog.close()
     
