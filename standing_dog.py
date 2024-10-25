@@ -60,23 +60,13 @@ class StandingDog:
 
         while self.mj_data.time - start_time < sim_time:
             mj.mj_step(self.model, self.mj_data)
-            """"
-            # imu_acc, imu_gyro, imu_quat, frame_lin_vel, frame_pos
-            self.imu_acc = self.mj_data.sensor("imu_acc").data.astype(np.double)  # include gravity 9.81
-            self.imu_gyro = self.mj_data.sensor("imu_gyro").data.astype(np.double)
-            self.imu_quat_wxyz = self.mj_data.sensor("imu_quat").data.astype(np.double)  # w, x, y, z
-            imu_quat_xyzw = np.roll(self.imu_quat_wxyz, -1)
-            self.imu_euler = Rotation.from_quat(imu_quat_xyzw).as_euler("xyz")
-            self.frame_vel = self.mj_data.sensor("frame_vel").data.astype(np.double)
-            self.frame_pos = self.mj_data.sensor("frame_pos").data.astype(np.double)
-            """
             self.render_points()
             self.viewer.sync()
 
     def lqr_pendulum_robot(self, sim_time=5):
         """
-        将轮足机器人假设为一阶倒立摆，利用lqr控制轮足机器人
-        x1,x2,x3,x4分别为位置、速度、角度、角速度
+            将轮足机器人假设为一阶倒立摆，利用lqr控制轮足机器人
+            x1,x2,x3,x4分别为位置、速度、角度、角速度
         """
         com, total_mass = self.com
         wheels_com, wheels_mass = self.wheels_com
@@ -111,42 +101,18 @@ class StandingDog:
         start_time = self.mj_data.time
         while self.mj_data.time - start_time < sim_time:
             mj.mj_step(self.model, self.mj_data)
-            com, total_mass = self.com
-            wheels_com, wheels_mass = self.wheels_com
-            # print(f"K={K}, \nS={S}, \nE={E}")
-            com2wheel_angle = compute_angle(com, wheels_com, axis="x")
-            vertical_angle = np.pi / 2 - com2wheel_angle - 0.075
-            vertical_angle_diff = vertical_angle - last_vertical_angle
+            vertical_angle_diff, vertical_angle, _ = self.compute_angle_diff_inter(last_vertical_angle, 0, axis="x")
             last_vertical_angle = vertical_angle
             x_1, x_2, x_3, x_4 = com[0], self.mj_data.qvel[0], vertical_angle, vertical_angle_diff
             x = np.array([x_1, x_2, x_3, x_4])
-            
-            movetime = 0
-            if self.mj_data.time < movetime/2:
-                movement = self.mj_data.time
-            elif self.mj_data.time <movetime:
-                movement = 6 - self.mj_data.time
-            else:
-                movement = 0
+            u = -K.dot(x)
             # 保持锁定关节的位置和速度
             for idx in range(12 + 4):
                 torqe_kp, torqe_kd = 100.0, 1.0
                 # if wheel actuator
                 if idx in self.wheel_idx[2:]:        
-                    u = -K.dot(x)
-                    # print(f"u={u}")
                     self.mj_data.ctrl[idx] = u[0]
                 # if leg actuator     
-                elif idx in self.knee_idx[:2]:
-                    self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx] + movement
-                        - self.mj_data.qpos[idx + Floating_base_pos_offset]
-                    ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
-                elif idx in self.hip_idx[:2]:
-                    self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx] - movement*0.5
-                        - self.mj_data.qpos[idx + Floating_base_pos_offset]
-                    ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
                 else:
                     self.mj_data.ctrl[idx] = torqe_kp * (
                         self.default_joint_pos[idx]
@@ -212,45 +178,18 @@ class StandingDog:
         print(f"A=\n{A}, B=\n{B}, Q=\n{Q}, R=\n{R}")
         K, S, E = control.lqr(A, B, Q, R)
 
-        imu_quat_wxyz = self.mj_data.sensor("imu_quat").data.astype(np.double)  # w, x, y, z
-        
-        x0_1 = 0
-        x0_2 = 0
-        x0_3 = imu_quat_wxyz[2]
-        x0_4 = 0
-        x0_5 = imu_quat_wxyz[1]
-        x0_6 = 0
-
-        last_l_hip_ad = 0
-        last_r_hip_ad = 0
-        last_angle = 0
-        frame_pos = 0
-
+        last_angle_val, angle_integral = 0, 0
         start_time = self.mj_data.time
         while self.mj_data.time - start_time < sim_time:
             mj.mj_step(self.model, self.mj_data)
-            imu_quat_wxyz = self.mj_data.sensor("imu_quat").data.astype(np.double)  # w, x, y, z
-            angle_diff = imu_quat_wxyz[2] - last_angle
-            last_angle = imu_quat_wxyz[2]
-            frame_vel = self.mj_data.qvel[self.R_wheel_id[0]]
-            frame_pos += frame_vel
-
-            l_hip_ad, r_hip_ad = self.mj_data.qfrc_actuator[1+6], self.mj_data.qfrc_actuator[5+6]
-            kp_hip_ad = 0.01
-            kd_hip_ad = 0.01
-            l_hip_ad_diff = l_hip_ad - last_l_hip_ad
-            r_hip_ad_diff = r_hip_ad - last_r_hip_ad
-            last_l_hip_ad = l_hip_ad
-            last_r_hip_ad = r_hip_ad
-            bias_hip_ad = kp_hip_ad * (l_hip_ad+r_hip_ad) + kd_hip_ad * (l_hip_ad_diff+r_hip_ad_diff)
-
-            x_1, x_2, x_3, x_4, x_5, x_6 = frame_pos - x0_1, frame_vel - x0_2, imu_quat_wxyz[2] - x0_3, angle_diff - x0_4, imu_quat_wxyz[1] - x0_5, 0 - x0_6
+            angle_diff, angle_val, angle_integral = self.compute_angle_diff_inter(last_angle_val, angle_integral, axis="x")
+            last_angle_val = angle_val
+            imu_gyro, imu_quat_wxyz, imu_euler, imu_acc, frame_vel, frame_pos =  self.imu_data()
+            x_1, x_2, x_3, x_4, x_5, x_6 = frame_pos[0], frame_vel[0], angle_val, angle_diff, imu_euler[1], imu_gyro[1]
             x = np.array([x_1, x_2, x_3, x_4, x_5, x_6])
             u = -K.dot(x)
-            imu_quant_str = np.array2string(imu_quat_wxyz, precision=3, separator=',', suppress_small=True)
             if self.mj_data.time % 1  < 0.01 :
                 print("----------------------------------")
-                print(f"imu_quant_str={imu_quant_str}, \n bias_hip_ad={bias_hip_ad}")
                 print(f"\nx={x}")   
             # 保持锁定关节的位置和速度
             for idx in range(12 + 4):
@@ -259,16 +198,6 @@ class StandingDog:
                 if idx in self.wheel_idx[2:]:        
                     self.mj_data.ctrl[idx] = u[0]
                 # if leg actuator     
-                elif idx in self.knee_idx[:2]:
-                    self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx]
-                        - self.mj_data.qpos[idx + Floating_base_pos_offset]
-                    ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
-                elif idx in self.hip_idx[:2]:
-                    self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx]
-                        - self.mj_data.qpos[idx + Floating_base_pos_offset]
-                    ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
                 else:
                     self.mj_data.ctrl[idx] = torqe_kp * (
                         self.default_joint_pos[idx]
@@ -277,37 +206,19 @@ class StandingDog:
             self.render_points()
             self.viewer.sync()
 
-        
-                      
-        
-
     def pid_control(self, sim_time=5):
-        xangle_error_val = 0
         xangle_integral = 0
-        last_xangle_error_diff = 0
         last_xangle_error_val = 0
 
-        yangle_error_val = 0
         yangle_integral = 0
         last_yangle_error_val = 0
-        last_yangle_error_diff = 0
 
         last_l_hip_ad = 0
         last_r_hip_ad = 0
         
-        max_integral = 5  # 积分限幅
         start_time = self.mj_data.time
         while self.mj_data.time - start_time < sim_time:
             mj.mj_step(self.model, self.mj_data)
-            imu_gyro = self.mj_data.sensor("imu_gyro").data.astype(np.double)
-            imu_quat_wxyz = self.mj_data.sensor("imu_quat").data.astype(np.double)  # w, x, y, z
-            imu_quat_xyzw = np.roll(imu_quat_wxyz, -1)
-            imu_euler = Rotation.from_quat(imu_quat_xyzw).as_euler("xyz")
-            imu_acc = self.mj_data.sensor("imu_acc").data.astype(np.double)
-            imu_quant_str = np.array2string(imu_quat_wxyz, precision=3, separator=',', suppress_small=True)
-            imu_gyro_str = np.array2string(imu_gyro, precision=3, separator=',', suppress_small=True)
-            imu_euler_str = np.array2string(imu_euler, precision=3, separator=',', suppress_small=True)
-            imu_acc_str = np.array2string(imu_acc, precision=3, separator=',', suppress_small=True)
             
             l_hip_ad, r_hip_ad = self.mj_data.qfrc_actuator[1+6], self.mj_data.qfrc_actuator[5+6]
             kp_hip_ad = 0.015
@@ -319,22 +230,13 @@ class StandingDog:
             bias_hip_ad = kp_hip_ad * (l_hip_ad+r_hip_ad) + kd_hip_ad * (l_hip_ad_diff+r_hip_ad_diff)
             if self.mj_data.time % 1  < 0.01 :
                 print("----------------------------------")
-                print(f"imu_quant_str={imu_quant_str},\n imu_gyro={imu_gyro_str},\n imu_euler={imu_euler_str},\n imu_acc={imu_acc_str}")
-                print("")
                 print(f"self.mj_data.qfrc_actuator={self.mj_data.qfrc_actuator[1+6]}, self.mj_data.qfrc_actuator={self.mj_data.qfrc_actuator[5+6]}")
                 print(f"bias_hip_ad={bias_hip_ad}")
 
-
-            wheels_com, wheels_mass = self.wheels_com
-            com, total_mass = self.com
-            com2wheel_angle = compute_angle(com, wheels_com, axis="x")
-            # NOTE:以质心与轮子质心夹角为目标，控制关节角度
-            xangle_error_val = np.pi / 2 - com2wheel_angle #+ bias_hip_ad
-            xangle_error_diff = xangle_error_val - last_xangle_error_val
+            # NOTE:以质心与轮子质心夹角为目标，控制前后平衡
+            
+            xangle_error_diff, xangle_error_val, xangle_integral = self.compute_angle_diff_inter(last_xangle_error_val, xangle_integral, "x")
             last_xangle_error_val = xangle_error_val
-            xangle_error_diff = low_pass_filter(xangle_error_diff, last_xangle_error_diff, self.alpha)
-            last_xangle_error_diff = xangle_error_diff
-            xangle_integral += xangle_error_val
             # input(f"xangle_error_val={xangle_error_val}, xpos_error_val={xpos_error_val}, Press Enter to continue...")
             xangle_kp = 120
             xangle_ki = 0.5
@@ -343,14 +245,9 @@ class StandingDog:
             
             
              # NOTE:以质心与轮子质心y轴向夹角为目标，控制横向平衡
-            com2wheel_yangle = compute_angle(com, wheels_com, axis="y")
-            yangle_error_val = np.pi / 2 - com2wheel_yangle
-            yangle_error_diff = yangle_error_val - last_yangle_error_val
+            yangle_error_diff, yangle_error_val, yangle_integral = self.compute_angle_diff_inter(last_yangle_error_val, yangle_integral, "y")
             last_yangle_error_val = yangle_error_val
-            yangle_error_diff = low_pass_filter(yangle_error_diff, last_yangle_error_diff, self.alpha)
-            last_yangle_error_diff = yangle_error_diff
-            yangle_integral += yangle_error_val
-            yangle_integral = np.clip(yangle_integral, -max_integral, max_integral)
+            
             yangle_kp = 0.1
             yangle_ki = 0
             yangle_kd = 0.1
@@ -358,7 +255,7 @@ class StandingDog:
             r_l_flag = -1
             torqe_kp, torqe_kd = 100.0, 1.0
             # 保持锁定关节的位置和速度
-            movetime = 10
+            movetime = 0
             if self.mj_data.time < movetime/2:
                 movement = self.mj_data.time
             elif self.mj_data.time <movetime:
@@ -395,6 +292,31 @@ class StandingDog:
                     ) + torqe_kd * (0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
             self.render_points()
             self.viewer.sync()
+    
+    def compute_angle_diff_inter(self, last_xangle_error_val, xangle_integral, axis="x"):
+        wheels_com, _ = self.wheels_com
+        com, _ = self.com
+        com2wheel_angle = compute_angle(com, wheels_com, axis=axis)
+        xangle_error_val = np.pi / 2 - com2wheel_angle
+        xangle_error_diff = xangle_error_val - last_xangle_error_val
+        last_xangle_error_val = xangle_error_val
+        xangle_integral += xangle_error_val
+
+        return xangle_error_diff, xangle_error_val, xangle_integral
+    
+    def imu_data(self):
+        """
+            return: imu_gyro, imu_quat_wxyz, imu_euler, imu_acc, frame_vel, frame_pos
+        """
+        imu_gyro = self.mj_data.sensor("imu_gyro").data.astype(np.double)
+        imu_quat_wxyz = self.mj_data.sensor("imu_quat").data.astype(np.double)  # w, x, y, z
+        imu_quat_xyzw = np.roll(imu_quat_wxyz, -1)
+        imu_euler = Rotation.from_quat(imu_quat_xyzw).as_euler("xyz")
+        imu_acc = self.mj_data.sensor("imu_acc").data.astype(np.double)
+        frame_vel = self.mj_data.sensor("frame_vel").data.astype(np.double)
+        frame_pos = self.mj_data.sensor("frame_pos").data.astype(np.double)
+
+        return imu_gyro, imu_quat_wxyz, imu_euler, imu_acc, frame_vel, frame_pos
 
     def render_points(self):
         com, _ = self.com
@@ -423,26 +345,6 @@ class StandingDog:
 
     def close(self):
         self.viewer.close()
-        self.plot_list()
-
-    def plot_list(self):
-        plt.figure()
-        plt.plot(self.x_pid)
-        plt.legend(["p", "i", "d"])
-        plt.savefig("./img_result/x_pid.png")
-        plt.close()
-
-        plt.figure()
-        plt.plot(self.y_pid)
-        plt.legend(["p", "i", "d"])
-        plt.savefig("./img_result/y_pid.png")
-        plt.close()
-
-        plt.figure()
-        plt.plot(self.error_list)
-        plt.legend(["0", "error"])
-        plt.savefig("./img_result/error.png")
-        plt.close()
 
     @property
     def default_joint_pos(self):
@@ -505,6 +407,13 @@ def low_pass_filter(new_value, prev_value, alpha):
     """
     return alpha * new_value + (1 - alpha) * prev_value
 
+def plot_list(self, data_ls:np.ndarray):
+        plt.figure()
+        plt.plot(data_ls)
+        plt.legend(["p", "i", "d"])
+        plt.savefig("./img_result/result.png")
+        plt.close()
+
 def compute_angle(com, wheels_com, axis="x"):
     """
     计算质心与轮子质心的夹角
@@ -528,16 +437,16 @@ def render_sphere(
         geom_id: int = -1,
     ) -> int:
     """
-    Function to render a sphere in the Mujoco viewer.
+        Function to render a sphere in the Mujoco viewer.
 
-    Args:
-        viewer (Handle): The Mujoco viewer.
-        position (np.ndarray): The position of the sphere.
-        diameter (float): The diameter of the sphere.
-        color (np.ndarray): The color of the sphere.
-        geom_id (int, optional): The id of the geometry. Defaults to -1.
-    Returns:
-        int: The id of the geometry.
+        Args:
+            viewer (Handle): The Mujoco viewer.
+            position (np.ndarray): The position of the sphere.
+            diameter (float): The diameter of the sphere.
+            color (np.ndarray): The color of the sphere.
+            geom_id (int, optional): The id of the geometry. Defaults to -1.
+        Returns:
+            int: The id of the geometry.
     """
     if geom_id < 0:
         # Instantiate a new geometry
