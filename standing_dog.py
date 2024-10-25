@@ -384,7 +384,6 @@ class StandingDog:
             total_mass += body_mass
         com /= total_mass
         return com, total_mass
-    
     # 遍历所有 body，计算整个系统的转动惯量
     @property
     def robot_inertia(self):
