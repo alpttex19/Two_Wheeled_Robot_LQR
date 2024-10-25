@@ -206,50 +206,52 @@ class StandingDog:
                         ])
         A = np.linalg.inv(A_1).dot(A_2)
         B = np.linalg.inv(A_1).dot(B_1)
-        Q = np.diag([1000, 1000, 1, 1, 0, 0])
+        Q = np.diag([1, 1, 10000, 100, 0, 0])
         R = np.array([[1, 0],
                       [0, 1]])
         print(f"A=\n{A}, B=\n{B}, Q=\n{Q}, R=\n{R}")
         K, S, E = control.lqr(A, B, Q, R)
 
-        imu_gyro = self.mj_data.sensor("imu_gyro").data.astype(np.double)
         imu_quat_wxyz = self.mj_data.sensor("imu_quat").data.astype(np.double)  # w, x, y, z
-        imu_quat_xyzw = np.roll(imu_quat_wxyz, -1)
-        imu_euler = Rotation.from_quat(imu_quat_xyzw).as_euler("xyz")
-        frame_vel = self.mj_data.qvel[self.R_wheel_id[0]]
-        wheels_com, _ = self.wheels_com
-        frame_pos = wheels_com[0]
         
-        x0_1 = frame_pos
-        x0_2 = frame_vel
-        x0_3 = 0
+        x0_1 = 0
+        x0_2 = 0
+        x0_3 = imu_quat_wxyz[2]
         x0_4 = 0
-        x0_5 = imu_euler[0]
-        x0_6 = imu_gyro[0]
-        last_vertical_angle = 0
+        x0_5 = imu_quat_wxyz[1]
+        x0_6 = 0
+
+        last_l_hip_ad = 0
+        last_r_hip_ad = 0
+        last_angle = 0
+        frame_pos = 0
+
         start_time = self.mj_data.time
         while self.mj_data.time - start_time < sim_time:
             mj.mj_step(self.model, self.mj_data)
-            imu_gyro = self.mj_data.sensor("imu_gyro").data.astype(np.double)
             imu_quat_wxyz = self.mj_data.sensor("imu_quat").data.astype(np.double)  # w, x, y, z
-            imu_quat_xyzw = np.roll(imu_quat_wxyz, -1)
-            imu_euler = Rotation.from_quat(imu_quat_xyzw).as_euler("xyz")
+            angle_diff = imu_quat_wxyz[2] - last_angle
+            last_angle = imu_quat_wxyz[2]
             frame_vel = self.mj_data.qvel[self.R_wheel_id[0]]
-            com, total_mass = self.com
-            wheels_com, _ = self.wheels_com
-            frame_pos = wheels_com[0]
-            com2wheel_angle = compute_angle(com, wheels_com, axis="x")
-            vertical_angle = np.pi / 2 - com2wheel_angle - 0.075
-            vertical_angle_diff = vertical_angle - last_vertical_angle
-            last_vertical_angle = vertical_angle
+            frame_pos += frame_vel
 
-            x_1, x_2, x_3, x_4, x_5, x_6 = frame_pos - x0_1, frame_vel - x0_2, vertical_angle - x0_3, vertical_angle_diff - x0_4, imu_euler[0] - x0_5, imu_gyro[0] - x0_6
+            l_hip_ad, r_hip_ad = self.mj_data.qfrc_actuator[1+6], self.mj_data.qfrc_actuator[5+6]
+            kp_hip_ad = 0.01
+            kd_hip_ad = 0.01
+            l_hip_ad_diff = l_hip_ad - last_l_hip_ad
+            r_hip_ad_diff = r_hip_ad - last_r_hip_ad
+            last_l_hip_ad = l_hip_ad
+            last_r_hip_ad = r_hip_ad
+            bias_hip_ad = kp_hip_ad * (l_hip_ad+r_hip_ad) + kd_hip_ad * (l_hip_ad_diff+r_hip_ad_diff)
+
+            x_1, x_2, x_3, x_4, x_5, x_6 = frame_pos - x0_1, frame_vel - x0_2, imu_quat_wxyz[2] - x0_3, angle_diff - x0_4, imu_quat_wxyz[1] - x0_5, 0 - x0_6
             x = np.array([x_1, x_2, x_3, x_4, x_5, x_6])
-            print(f"x={x}")
             u = -K.dot(x)
-            imu_euler_str = np.array2string(imu_euler, precision=3, separator=',', suppress_small=True)
-            imu_gyro_str = np.array2string(imu_gyro, precision=3, separator=',', suppress_small=True)
-            print(f"imu_euler={imu_euler_str}, imu_gyro={imu_gyro_str}")
+            imu_quant_str = np.array2string(imu_quat_wxyz, precision=3, separator=',', suppress_small=True)
+            if self.mj_data.time % 1  < 0.01 :
+                print("----------------------------------")
+                print(f"imu_quant_str={imu_quant_str}, \n bias_hip_ad={bias_hip_ad}")
+                print(f"\nx={x}")   
             # 保持锁定关节的位置和速度
             for idx in range(12 + 4):
                 torqe_kp, torqe_kd = 100.0, 1.0
@@ -289,17 +291,45 @@ class StandingDog:
         yangle_integral = 0
         last_yangle_error_val = 0
         last_yangle_error_diff = 0
+
+        last_l_hip_ad = 0
+        last_r_hip_ad = 0
         
         max_integral = 5  # 积分限幅
         start_time = self.mj_data.time
         while self.mj_data.time - start_time < sim_time:
             mj.mj_step(self.model, self.mj_data)
+            imu_gyro = self.mj_data.sensor("imu_gyro").data.astype(np.double)
+            imu_quat_wxyz = self.mj_data.sensor("imu_quat").data.astype(np.double)  # w, x, y, z
+            imu_quat_xyzw = np.roll(imu_quat_wxyz, -1)
+            imu_euler = Rotation.from_quat(imu_quat_xyzw).as_euler("xyz")
+            imu_acc = self.mj_data.sensor("imu_acc").data.astype(np.double)
+            imu_quant_str = np.array2string(imu_quat_wxyz, precision=3, separator=',', suppress_small=True)
+            imu_gyro_str = np.array2string(imu_gyro, precision=3, separator=',', suppress_small=True)
+            imu_euler_str = np.array2string(imu_euler, precision=3, separator=',', suppress_small=True)
+            imu_acc_str = np.array2string(imu_acc, precision=3, separator=',', suppress_small=True)
+            
+            l_hip_ad, r_hip_ad = self.mj_data.qfrc_actuator[1+6], self.mj_data.qfrc_actuator[5+6]
+            kp_hip_ad = 0.015
+            kd_hip_ad = 0.001
+            l_hip_ad_diff = l_hip_ad - last_l_hip_ad
+            r_hip_ad_diff = r_hip_ad - last_r_hip_ad
+            last_l_hip_ad = l_hip_ad
+            last_r_hip_ad = r_hip_ad
+            bias_hip_ad = kp_hip_ad * (l_hip_ad+r_hip_ad) + kd_hip_ad * (l_hip_ad_diff+r_hip_ad_diff)
+            if self.mj_data.time % 1  < 0.01 :
+                print("----------------------------------")
+                print(f"imu_quant_str={imu_quant_str},\n imu_gyro={imu_gyro_str},\n imu_euler={imu_euler_str},\n imu_acc={imu_acc_str}")
+                print("")
+                print(f"self.mj_data.qfrc_actuator={self.mj_data.qfrc_actuator[1+6]}, self.mj_data.qfrc_actuator={self.mj_data.qfrc_actuator[5+6]}")
+                print(f"bias_hip_ad={bias_hip_ad}")
+
 
             wheels_com, wheels_mass = self.wheels_com
             com, total_mass = self.com
             com2wheel_angle = compute_angle(com, wheels_com, axis="x")
             # NOTE:以质心与轮子质心夹角为目标，控制关节角度
-            xangle_error_val = np.pi / 2 - com2wheel_angle - 0.075
+            xangle_error_val = np.pi / 2 - com2wheel_angle #+ bias_hip_ad
             xangle_error_diff = xangle_error_val - last_xangle_error_val
             last_xangle_error_val = xangle_error_val
             xangle_error_diff = low_pass_filter(xangle_error_diff, last_xangle_error_diff, self.alpha)
@@ -328,11 +358,11 @@ class StandingDog:
             r_l_flag = -1
             torqe_kp, torqe_kd = 100.0, 1.0
             # 保持锁定关节的位置和速度
-            movetime = 0
+            movetime = 10
             if self.mj_data.time < movetime/2:
                 movement = self.mj_data.time
             elif self.mj_data.time <movetime:
-                movement = 6 - self.mj_data.time
+                movement = movetime - self.mj_data.time
             else:
                 movement = 0
             for idx in range(16):
@@ -350,12 +380,12 @@ class StandingDog:
                 # if leg actuator
                 elif idx in self.knee_idx[:2]:
                     self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx] + movement*0.5
+                        self.default_joint_pos[idx] - movement*0.5
                         - self.mj_data.qpos[idx + Floating_base_pos_offset]
                     ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
                 elif idx in self.hip_idx[:2]:
                     self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx] - movement*0.5
+                        self.default_joint_pos[idx] + movement*0.5
                         - self.mj_data.qpos[idx + Floating_base_pos_offset]
                     ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])        
                 else:
@@ -417,13 +447,13 @@ class StandingDog:
     @property
     def default_joint_pos(self):
         hip_ab = 0.0
-        hip_ad = 1.08
-        knee = -2.16
+        hip_ad = 1.2
+        knee = -2.2
         default_joint_pos = np.array(
-            [-hip_ab, hip_ad, knee, 0]
-            + [hip_ab, hip_ad, knee, 0]
-            + [-hip_ab, 2 * hip_ad, 0.65 * knee, 0]
-            + [hip_ab, 2 * hip_ad, 0.65 * knee, 0]
+            [-hip_ab, -0.9*hip_ad, 0.5*knee, 0]
+            + [hip_ab, -0.9*hip_ad, 0.5*knee, 0]
+            + [-hip_ab, 2 * hip_ad, 0.7 * knee, 0]
+            + [hip_ab, 2 * hip_ad, 0.7 * knee, 0]
         )
         return default_joint_pos
     @property
