@@ -1,54 +1,88 @@
 import numpy as np
+from filterpy.kalman import KalmanFilter
 
-class KalmanFilter:
-    def __init__(self, dt, process_variance, measurement_variance):
-        # 状态向量 [角度, 角速度]
-        self.x = np.zeros(2)  
-        # 状态协方差矩阵
-        self.P = np.eye(2)
-        # 过程噪声协方差矩阵
-        self.Q = np.array([[process_variance, 0], [0, process_variance]])
-        # 测量噪声协方差矩阵
-        self.R = np.array([[measurement_variance, 0], [0, measurement_variance]])
-        # 状态转移矩阵 F
-        self.F = np.array([[1, dt], [0, 1]])
-        # 观测矩阵 H
-        self.H = np.eye(2)
+class SensorFusionKalman:
+    def __init__(self, dt):
+        # 初始化卡尔曼滤波器
+        self.kf = KalmanFilter(dim_x=2, dim_z=2)
+
+        # 时间间隔
+        self.dt = dt
+
+        # 初始化状态 [角度, 角速度]
+        self.kf.x = np.array([0, 0])
+
+        # 状态转移矩阵
+        self.kf.F = np.array([[1, self.dt],
+                               [0, 1]])
+
+        # 观测矩阵
+        self.kf.H = np.array([[1, 0],  # 从加速度计获得角度
+                               [0, 1]]) # 从陀螺仪获得角速度
+
+        # 过程噪声协方差
+        self.kf.Q = np.array([[0.001, 0],
+                               [0, 0.001]]) 
+
+        # 观测噪声协方差
+        self.kf.R = np.array([[0.1, 0],
+                                [0, 0.01]])  # 观测噪声协方差
+
+        # 初始化协方差矩阵
+        self.kf.P *= 1000
 
     def predict(self):
-        # 预测下一时刻的状态
-        self.x = self.F @ self.x
-        # 更新协方差
-        self.P = self.F @ self.P @ self.F.T + self.Q
+        # 进行预测
+        self.kf.predict()
 
-    def update(self, z):
-        # 计算卡尔曼增益
-        S = self.H @ self.P @ self.H.T + self.R
-        K = self.P @ self.H.T @ np.linalg.inv(S)
-        # 更新状态
-        y = z - self.H @ self.x
-        self.x = self.x + K @ y
-        # 更新协方差矩阵
-        self.P = (np.eye(2) - K @ self.H) @ self.P
+    def update(self, angle_measurement, angular_velocity_measurement):
+        # 使用传感器测量更新状态
+        self.kf.update(np.array([angle_measurement, angular_velocity_measurement]))
 
-    def get_state(self):
-        # 返回当前的角度和角速度
-        return self.x[0], self.x[1]
+    def get_estimate(self):
+        # 获取当前状态估计
+        return self.kf.x
 
-# 初始化卡尔曼滤波器
-dt = 0.01  # 采样间隔
-kf = KalmanFilter(dt, process_variance=1e-4, measurement_variance=1e-2)
+# 示例用法
+if __name__ == "__main__":
+    dt = 0.01  # 时间间隔
+    kalman_filter = SensorFusionKalman(dt)
+    angle_measurement_ls = []
+    angular_velocity_ls = []
+    estimated_angle_ls = []
+    estimated_angular_velocity_ls = []
 
-# 假设我们有加速度计和陀螺仪数据
-for t in range(1000):
-    # 从加速度计获取角度估计，从陀螺仪获取角速度
-    theta_acc = get_acc_angle()  # 使用加速度计计算得到的角度
-    omega_gyro = get_gyro_rate()  # 陀螺仪的角速度
+    # 模拟获取数据并应用卡尔曼滤波
+    for _ in range(100):
+        # 获取加速度计和陀螺仪数据
+        angle_measurement = np.random.normal(0, 1)  # 替换为实际加速度计数据
+        angular_velocity_measurement = np.random.normal(1, 1.5)  # 替换为实际陀螺仪数据
 
-    # 将测量值传入卡尔曼滤波器进行更新
-    kf.predict()
-    kf.update(np.array([theta_acc, omega_gyro]))
+        # 预测
+        kalman_filter.predict()
 
-    # 获取融合后的角度和角速度
-    angle, angular_velocity = kf.get_state()
-    print(f"角度: {angle:.4f}, 角速度: {angular_velocity:.4f}")
+        # 更新
+        kalman_filter.update(angle_measurement, angular_velocity_measurement)
+
+        # 输出当前估计
+        estimated_state = kalman_filter.get_estimate()
+        print(f"Estimated Angle: {estimated_state[0]:.3f}, Estimated Angular Velocity: {estimated_state[1]:.3f}")
+        angle_measurement_ls.append(angle_measurement)
+        angular_velocity_ls.append(angular_velocity_measurement)
+        estimated_angle_ls.append(estimated_state[0])
+        estimated_angular_velocity_ls.append(estimated_state[1])
+    # 画图
+    import matplotlib.pyplot as plt
+    plt.plot(angle_measurement_ls, label='Angle Measurement')
+    plt.plot(angular_velocity_ls, label='Angular Velocity Measurement')
+
+    plt.plot(estimated_angle_ls, label='Estimated Angle')
+    plt.plot(estimated_angular_velocity_ls, label='Estimated Angular Velocity')
+
+    plt.xlabel('Time')
+    plt.ylabel('Value')
+
+    plt.legend()
+    plt.show() 
+
+

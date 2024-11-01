@@ -7,6 +7,8 @@ import mediapy as media
 from loguru import logger
 import control
 
+from KF import SensorFusionKalman
+
 Floating_base_pos_offset = 7
 Floating_base_vel_offset = 6
 
@@ -51,7 +53,8 @@ class StandingDog:
 
     def reset(self):
         # reset qpos for floating base
-        self.mj_data.qpos[3:7] = [ 0.707, 0, -0.707, 0]
+        self.mj_data.qpos[0:3] = [0, 0, 0.59]
+        self.mj_data.qpos[3:7] = [ 0.707, 0, -0.607, 0]
         self.mj_data.qpos[7:] = self.default_joint_pos.copy()
         mj.mj_forward(self.model, self.mj_data)
 
@@ -59,7 +62,7 @@ class StandingDog:
         start_time = self.mj_data.time
 
         while self.mj_data.time - start_time < sim_time:
-            mj.mj_step(self.model, self.mj_data)
+            # mj.mj_step(self.model, self.mj_data)
             self.render_points()
             self.viewer.sync()
 
@@ -131,7 +134,7 @@ class StandingDog:
         # 质心与两个轮子中心的距离
         L = np.linalg.norm(com- wheels_com)
         # 轮子半径
-        R = 0.0859/2
+        r = 0.0859/2
         # 两个轮子之间的距离
         D = np.linalg.norm(self.mj_data.subtree_com[self.R_wheel_id[0]]
                            - self.mj_data.subtree_com[self.R_wheel_id[1]])
@@ -143,18 +146,18 @@ class StandingDog:
         J_w = self.model.body_inertia[self.R_wheel_id[0]][0] #TODO: 轮子关于轴的转动惯量
         J_p = self.robot_inertia #TODO: 机器狗关于轴的转动惯量
         J_d = 2*(J_w + self.model.body_mass[self.R_wheel_id[0]] * (D/2)**2 ) #两个轮子关于轴中心垂直于轴的转动惯量
-        print(f"L={L}, R={R}, D={D}, M={M}, m={m}, g={g}, J_w={J_w}, J_p={J_p}, J_d={J_d}")
+        print(f"L={L}, R={r}, D={D}, M={M}, m={m}, g={g}, J_w={J_w}, J_p={J_p}, J_d={J_d}")
         """
             A_1 * x_diff = A_2 * x + B_1 * u
             x_diff = A_1^(-1) * A_2 * x + A_1^(-1) * B_1 * u
         """
 
         A_1 = np.array([[1, 0, 0, 0, 0, 0],
-                        [0, M+2*m+2*J_w/R**2, 0, M*L, 0, 0],
+                        [0, M+2*m+2*J_w/r**2, 0, M*L, 0, 0],
                         [0, 0, 1, 0, 0, 0],
-                        [0, -2*L*(m+J_w/R**2), 0, J_p, 0, 0],
+                        [0, -2*L*(m+J_w/r**2), 0, J_p, 0, 0],
                         [0, 0, 0, 0, 1, 0],
-                        [0, 0, 0, 0, 0, D*m + 2*J_d/D +D*J_w/R**2]
+                        [0, 0, 0, 0, 0, D*m + 2*J_d/D +D*J_w/r**2]
                         ])
         A_2 = np.array([[0, 1, 0, 0, 0, 0],
                         [0, 0, 0, 0, 0, 0],
@@ -164,36 +167,78 @@ class StandingDog:
                         [0, 0, 0, 0, 0, 0]
                         ])
         B_1 = np.array([[0, 0], 
-                        [1/R, 1/R],
+                        [1/r, 1/r],
                         [0, 0],
-                        [-(1+1/R), -(1+1/R)],
+                        [-(1+1/r), -(1+1/r)],
                         [0, 0],
-                        [1/R, 1/R]
+                        [1/r, 1/r]
                         ])
         A = np.linalg.inv(A_1).dot(A_2)
         B = np.linalg.inv(A_1).dot(B_1)
-        Q = np.diag([1, 1, 10000, 100, 0, 0])
+        Q = np.diag([1, 100, 1000, 100, 0, 0])
         R = np.array([[1, 0],
                       [0, 1]])
-        print(f"A=\n{A}, B=\n{B}, Q=\n{Q}, R=\n{R}")
         K, S, E = control.lqr(A, B, Q, R)
-
-        last_angle_val, angle_integral = 0, 0
+        print(f"K={K}")
+        # 卡尔曼滤波算法
+        dt = self.model.opt.timestep
+        kalman_filter = SensorFusionKalman(dt)
+        angle_ls, angle_diff_ls, pos_ls, vel_ls, imu_angle_val_ls, imu_angle_diff_ls = [], [], [], [], [], []
+        last_angle_val, angle_integral, imu_last_angle_val = 0, 0, 0
         start_time = self.mj_data.time
         while self.mj_data.time - start_time < sim_time:
             mj.mj_step(self.model, self.mj_data)
+            # 利用重心与轮子质心的连线与z轴夹角作为目标角度
             angle_diff, angle_val, angle_integral = self.compute_angle_diff_inter(last_angle_val, angle_integral, axis="x")
             last_angle_val = angle_val
+            angle_diff = angle_diff/dt
+            
+
+            
+
+            # 获取IMU数据，并转换为世界坐标系下的加速度和角速度
             imu_gyro, imu_quat_wxyz, imu_euler, imu_acc, frame_vel, frame_pos =  self.imu_data()
-            x_1, x_2, x_3, x_4, x_5, x_6 = frame_pos[0], frame_vel[0], angle_val, angle_diff, imu_euler[1], imu_gyro[1]
+            
+            imu_quat_xyzw = np.roll(imu_quat_wxyz, -1)
+            yaw_R = Rotation.from_quat(imu_quat_xyzw).as_matrix()
+            world_imu_acc = np.dot(yaw_R, imu_acc)
+            horizonal_acc = np.clip(world_imu_acc[0], -g, g)
+            theta = np.arcsin(horizonal_acc/g)
+            world_imu_gyro = np.dot(yaw_R, imu_gyro)
+            # 使用倾角仪的测量值
+            abs_angle_val = abs(np.pi/2 - abs(imu_euler[1]))
+            if is_forward(imu_quat_wxyz):
+                imu_angle_val = abs_angle_val
+            else :
+                imu_angle_val = - abs_angle_val
+            imu_angle_diff = (imu_angle_val - imu_last_angle_val)/dt
+            imu_last_angle_val = imu_angle_val
+            
+            # 卡尔曼滤波
+            kalman_filter.predict()
+            kalman_filter.update(theta, world_imu_gyro[1])
+            estimated_state = kalman_filter.get_estimate()
+            kf_angle_val, kf_angle_diff = estimated_state[0], estimated_state[1]
+            
+            angle_val, angle_diff = kf_angle_val, kf_angle_diff
+
+            # 轮子的速度
+            wheel_vel = r*(self.mj_data.qvel[11+6] + self.mj_data.qvel[15+6])/2
+            wheel_pos = frame_pos[0]-L*np.sin(angle_val)
+            # 添加列表，以备使用
+            angle_ls.append(angle_val)
+            angle_diff_ls.append(angle_diff)
+            pos_ls.append(wheel_pos)
+            vel_ls.append(wheel_vel)
+            # x1,x2,x3,x4, x5, x6分别为位置、速度、角度、角速度, 偏航角，偏
+            x_1, x_2, x_3, x_4, x_5, x_6 = wheel_pos, wheel_vel, angle_val, angle_diff, imu_euler[1], imu_gyro[1]
             x = np.array([x_1, x_2, x_3, x_4, x_5, x_6])
             u = -K.dot(x)
-            if self.mj_data.time % 1  < 0.01 :
-                print("----------------------------------")
-                print(f"\nx={x}")   
+            # input("----------------------------------")
+            # print(f"K={K[0]},\nu={u}, \nx={x}\n")
             # 保持锁定关节的位置和速度
             for idx in range(12 + 4):
-                torqe_kp, torqe_kd = 100.0, 1.0
+                torqe_kp, torqe_kd = 1000.0, 10.0
                 # if wheel actuator
                 if idx in self.wheel_idx[2:]:        
                     self.mj_data.ctrl[idx] = u[0]
@@ -205,6 +250,10 @@ class StandingDog:
                     ) + torqe_kd * (0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
             self.render_points()
             self.viewer.sync()
+        plot_list(
+                [pos_ls, vel_ls, angle_ls, angle_diff_ls[1:]],# , imu_angle_val_ls, imu_angle_diff_ls[1:]
+                ["pos", "vel", "angle", "angle_vel"] # , "imu_angle", "imu_angle_vel"
+        )
 
     def pid_control(self, sim_time=5):
         xangle_integral = 0
@@ -406,12 +455,24 @@ def low_pass_filter(new_value, prev_value, alpha):
     """
     return alpha * new_value + (1 - alpha) * prev_value
 
-def plot_list(self, data_ls:np.ndarray):
-        plt.figure()
-        plt.plot(data_ls)
-        plt.legend(["p", "i", "d"])
-        plt.savefig("./img_result/result.png")
-        plt.close()
+def plot_list(data_ls:list, data_name:list):
+    for data, name in zip(data_ls, data_name):
+        plt.plot(data, label=f"{name}")
+    plt.xlabel('Time')
+    plt.ylabel('Value')
+    plt.legend()
+    plt.savefig("./img_result/imu_acc_gyro.png")
+
+def is_forward(quat):
+    r = Rotation.from_quat(quat)
+    direction_vector = r.apply([1, 0, 0])  # 计算前向向量
+    if direction_vector[0]>0:
+        # print("前倒")
+        return True
+    else:
+        # print("后倒")
+        return False
+
 
 def compute_angle(com, wheels_com, axis="x"):
     """
@@ -475,6 +536,6 @@ def render_sphere(
 
 if __name__ == "__main__":
     dog = StandingDog()
-    dog.lqr_two_wheeled_robot(sim_time=30)
+    dog.lqr_two_wheeled_robot(sim_time=5)
     dog.close()
     
