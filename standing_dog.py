@@ -7,8 +7,8 @@ import mediapy as media
 from loguru import logger
 import control
 
-from KF import SensorFusionKalman
-from utils import compute_angle, render_sphere, plot_list
+from utils.KF import SensorFusionKalman
+from utils.utils import compute_angle, render_sphere, plot_list
 
 Floating_base_pos_offset = 7
 Floating_base_vel_offset = 6

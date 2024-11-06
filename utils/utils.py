@@ -1,6 +1,7 @@
 import mujoco as mj
 import numpy as np
-import matplotlib as plt
+import matplotlib.pyplot as plt
+import mediapy as media
 
 from scipy.spatial.transform import Rotation
 
