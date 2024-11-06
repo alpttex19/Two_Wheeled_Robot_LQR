@@ -8,7 +8,8 @@ from loguru import logger
 import control
 
 from utils.KF import SensorFusionKalman
-from utils.utils import compute_angle, render_sphere, plot_list
+from utils.utils import compute_angle, render_sphere, plot_list, is_forward
+from utils.key_board import control_car
 
 Floating_base_pos_offset = 7
 Floating_base_vel_offset = 6
@@ -153,8 +154,6 @@ class StandingDog:
 
             # 获取IMU数据，并转换为世界坐标系下的加速度和角速度
             imu_gyro, imu_quat_wxyz, imu_euler, imu_acc, frame_vel, frame_pos =  self.imu_data()
-            
-            angle_val, angle_diff = angle_val, angle_diff
 
             # 轮子的速度
             wheel_vel = (0.0859/2)*(self.mj_data.qvel[11+6] + self.mj_data.qvel[15+6])/2
@@ -171,8 +170,10 @@ class StandingDog:
             angle_diff_ls.append(angle_diff)
             pos_ls.append(0)
             vel_ls.append(wheel_vel)
+
+            x_v, y_v = control_car()
             # x1,x2,x3,x4, x5, x6分别为位置、速度、角度、角速度
-            x_1, x_2, x_3, x_4 = wheel_pos, wheel_vel, angle_val, angle_diff
+            x_1, x_2, x_3, x_4 = wheel_pos, wheel_vel-3*x_v, angle_val, angle_diff
             x = np.array([x_1, x_2, x_3, x_4])
             u = -K.dot(x)
             # input("----------------------------------")
@@ -182,14 +183,16 @@ class StandingDog:
             if self.mj_data.time-st_time < movetime/2 and self.mj_data.time-st_time>0:
                 movement = self.mj_data.time-st_time
             elif self.mj_data.time-st_time <movetime and self.mj_data.time-st_time>0:
-                movement = 20*(movetime - (self.mj_data.time-st_time))
+                movement = (movetime - (self.mj_data.time-st_time))
             else: 
                 movement = 0
             # 保持锁定关节的位置和速度
             for idx in range(12 + 4):
                 torqe_kp, torqe_kd = 100.0, 1.0
                 # if wheel actuator
-                if idx in self.wheel_idx[2:]:        
+                if idx == self.wheel_idx[2]:        
+                    self.mj_data.ctrl[idx] = u[0]
+                elif idx == self.wheel_idx[3]:        
                     self.mj_data.ctrl[idx] = u[0]
                 # 移动前髋关节
                 elif idx in self.thigh_idx[:2]:
@@ -204,15 +207,20 @@ class StandingDog:
                         - self.mj_data.qpos[idx + Floating_base_pos_offset]
                     ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
                 # 移动后髋关节
-                elif idx in self.knee_idx[2:]:
+                elif idx in self.thigh_idx[2:]:
                     self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx] - 0.4*movement
+                        self.default_joint_pos[idx]
                         - self.mj_data.qpos[idx + Floating_base_pos_offset]
                     ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
                 # 移动后膝关节
-                elif idx in self.knee_idx[2:]:
+                elif idx == self.knee_idx[2]:
                     self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx] + 0.4*movement
+                        self.default_joint_pos[idx] - y_sum_term
+                        - self.mj_data.qpos[idx + Floating_base_pos_offset]
+                    ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
+                elif idx == self.knee_idx[3]:
+                    self.mj_data.ctrl[idx] = torqe_kp * (
+                        self.default_joint_pos[idx] + y_sum_term
                         - self.mj_data.qpos[idx + Floating_base_pos_offset]
                     ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
                 # if leg actuator     
@@ -284,7 +292,7 @@ class StandingDog:
 
     @property
     def default_joint_pos(self):
-        hip_ab = 0.1
+        hip_ab = 0.0
         hip_ad = 1.08
         knee = -2.2
         default_joint_pos = np.array(
@@ -344,6 +352,6 @@ class StandingDog:
 
 if __name__ == "__main__":
     dog = StandingDog()
-    dog.lqr_two_wheeled_robot(sim_time=20)
+    dog.lqr_two_wheeled_robot(sim_time=60)
     dog.close()
     
