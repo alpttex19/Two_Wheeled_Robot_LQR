@@ -60,7 +60,7 @@ class StandingDog:
 
     def reset(self):
         # reset qpos for floating base
-        self.mj_data.qpos[0:3] = [0, 0, 0.59]
+        self.mj_data.qpos[0:3] = [-1, 4.3, 0.59]
         self.mj_data.qpos[3:7] = [ 0.707, 0, -0.707, 0]
         self.mj_data.qpos[7:] = self.default_joint_pos.copy()
         mj.mj_step(self.model, self.mj_data)
@@ -180,7 +180,7 @@ class StandingDog:
             u = -K.dot(x)
             # input("----------------------------------")
             # 移动目标
-            movetime = 10
+            movetime = 0
             st_time = 4
             if self.mj_data.time-st_time < movetime/2 and self.mj_data.time-st_time>0:
                 movement = self.mj_data.time-st_time
