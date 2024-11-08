@@ -17,7 +17,7 @@ Floating_base_vel_offset = 6
 
 class StandingDog:
     def __init__(self):
-        self.model = mj.MjModel.from_xml_path("./resources/go2w/flat.xml")
+        self.model = mj.MjModel.from_xml_path("./resources/go2w/scene_terrain.xml")
         self.mj_data = mj.MjData(self.model)
         self.viewer = mj_viewer.launch_passive(
             self.model, self.mj_data, show_left_ui=False, show_right_ui=False
@@ -132,6 +132,7 @@ class StandingDog:
         angle_ls, angle_diff_ls, pos_ls, vel_ls = [], [], [], []
         last_angle_val, angle_integral = 0, 0
         last_yangle_val, yangle_integral = 0, 0
+        last_speed = 0
 
         start_time = self.mj_data.time
         while self.mj_data.time - start_time < sim_time:
@@ -171,14 +172,15 @@ class StandingDog:
             pos_ls.append(0)
             vel_ls.append(wheel_vel)
 
-            x_v, y_v = control_car()
+            x_v, y_v = control_car(speed=last_speed, dt=self.sim_dt)
+            last_speed = x_v
             # x1,x2,x3,x4, x5, x6分别为位置、速度、角度、角速度
-            x_1, x_2, x_3, x_4 = wheel_pos, wheel_vel-3*x_v, angle_val, angle_diff
+            x_1, x_2, x_3, x_4 = wheel_pos, wheel_vel-x_v, angle_val, angle_diff
             x = np.array([x_1, x_2, x_3, x_4])
             u = -K.dot(x)
             # input("----------------------------------")
             # 移动目标
-            movetime = 6
+            movetime = 10
             st_time = 4
             if self.mj_data.time-st_time < movetime/2 and self.mj_data.time-st_time>0:
                 movement = self.mj_data.time-st_time
@@ -197,30 +199,30 @@ class StandingDog:
                 # 移动前髋关节
                 elif idx in self.thigh_idx[:2]:
                     self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx] - 0.0*movement
+                        self.default_joint_pos[idx] - 0.2*movement
                         - self.mj_data.qpos[idx + Floating_base_pos_offset]
                     ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
                 # 移动前膝关节
                 elif idx in self.knee_idx[:2]:
                     self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx] + 0.0*movement
+                        self.default_joint_pos[idx] + 0.2*movement
                         - self.mj_data.qpos[idx + Floating_base_pos_offset]
                     ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
                 # 移动后髋关节
                 elif idx in self.thigh_idx[2:]:
                     self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx]
+                        self.default_joint_pos[idx] + 0.2*movement
                         - self.mj_data.qpos[idx + Floating_base_pos_offset]
                     ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
                 # 移动后膝关节
                 elif idx == self.knee_idx[2]:
                     self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx] - y_sum_term
+                        self.default_joint_pos[idx] - y_sum_term - 0.2*movement
                         - self.mj_data.qpos[idx + Floating_base_pos_offset]
                     ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
                 elif idx == self.knee_idx[3]:
                     self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx] + y_sum_term
+                        self.default_joint_pos[idx] + y_sum_term - 0.2*movement
                         - self.mj_data.qpos[idx + Floating_base_pos_offset]
                     ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
                 # if leg actuator     
@@ -230,6 +232,9 @@ class StandingDog:
                         - self.mj_data.qpos[idx + Floating_base_pos_offset]
                     ) + torqe_kd * (0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
                   
+            if not self.viewer.is_running():
+                self.viewer.close
+                break
             self.render_points()
             self.viewer.sync()
         plot_list(
