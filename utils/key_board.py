@@ -6,8 +6,8 @@ import numpy as np
 def control_car(speed, zangle, dt):
     # 设置初始速度
     x_velocity, y_velocity = 0, 0
-    a = 0.1  # 定义速度的大小，可以调整
-    b = 0.01
+    a = 0.2  # 定义速度的大小，可以调整
+    b = 0.2
     if keyboard.is_pressed('up'):
         speed += a*dt
         x_velocity = speed  # 向前
