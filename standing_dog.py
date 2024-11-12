@@ -98,24 +98,39 @@ class StandingDog:
             x_diff = A_1^(-1) * A_2 * x + A_1^(-1) * B_1 * u
         """
 
-        A_1 = np.array([[1, 0, 0, 0],
-                        [0, M+2*m+2*J_w/r**2, 0, M*L],
-                        [0, 0, 1, 0],
-                        [0, -2*L*(m+J_w/r**2), 0, J_p],
+        A_1 = np.array([[1, 0, 0, 0, 0, 0],
+                        [0, M+2*m+2*J_w/r**2, 0, M*L, 0, 0],
+                        [0, 0, 1, 0, 0, 0],
+                        [0, -2*L*(m+J_w/r**2), 0, J_p, 0, 0],
+                        [0, 0, 0, 0, 1, 0],
+                        [0, 0, 0, 0, 0, D*m+(2*J_d)/D+(D*J_w)/(r**2)]
                         ])
-        A_2 = np.array([[0, 1, 0, 0],
-                        [0, 0, 0, 0],
-                        [0, 0, 0, 1],
-                        [0, 0, M*g*L, 0],
+        A_2 = np.array([[0, 1, 0, 0, 0, 0],
+                        [0, 0, 0, 0, 0, 0],
+                        [0, 0, 0, 1, 0, 0],
+                        [0, 0, M*g*L, 0, 0, 0],
+                        [0, 0, 0, 0, 0, 1],
+                        [0, 0, 0, 0, 0, 0]
                         ])
         B_1 = np.array([[0, 0], 
                         [1/r, 1/r],
                         [0, 0],
-                        [-(1+1/r), -(1+1/r)]
+                        [-(1+1/r), -(1+1/r)],
+                        [0, 0],
+                        [1/r, 1/r]
                         ])
         A = np.linalg.inv(A_1).dot(A_2)
         B = np.linalg.inv(A_1).dot(B_1)
-        Q = np.diag([1, 1000, 1000, 1000])
+        input(f"A={A}, B={B}")
+        # 计算 Q_k
+        Q_k = [B]
+        for i in range(1, 6):
+            Q_k.append(np.linalg.matrix_power(A, i).dot(B))
+        Q_k = np.hstack(Q_k)
+        rank_Q = np.linalg.matrix_rank(Q_k)
+        input(Q_k)
+        input(rank_Q)
+        Q = np.diag([1, 1000, 1000, 1000, 1, 1])
         R = np.array([[1, 0],
                       [0, 1]])
         K, S, E = control.lqr(A, B, Q, R)
