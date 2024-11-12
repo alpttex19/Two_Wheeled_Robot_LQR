@@ -3,10 +3,11 @@ import time
 import numpy as np
 
 # 定义小车的运动控制函数
-def control_car(speed, dt):
+def control_car(speed, zangle, dt):
     # 设置初始速度
     x_velocity, y_velocity = 0, 0
-    a = 0.2  # 定义速度的大小，可以调整
+    a = 0.1  # 定义速度的大小，可以调整
+    b = 0.01
     if keyboard.is_pressed('up'):
         speed += a*dt
         x_velocity = speed  # 向前
@@ -17,11 +18,13 @@ def control_car(speed, dt):
         x_velocity = speed  # 停止
 
     if keyboard.is_pressed('right'):
-        y_velocity = speed  # 向右
+        zangle += b*dt
+        y_velocity = zangle  # 向右
     elif keyboard.is_pressed('left'):
-        y_velocity = -speed  # 向左
+        zangle -= b*dt
+        y_velocity = zangle  # 向左
     else:
-        y_velocity = 0  # 停止
+        y_velocity = zangle  # 停止
     # 将速度应用到小车的仿真控制
     # 例如：car.set_velocity(x_velocity, y_velocity)
     # print(f"Setting car velocity to: x={x_velocity}, y={y_velocity}")
