@@ -17,7 +17,7 @@ Floating_base_vel_offset = 6
 
 class StandingDog:
     def __init__(self):
-        self.model = mj.MjModel.from_xml_path("./resources/go2w/scene_terrain.xml")
+        self.model = mj.MjModel.from_xml_path("./resources/go2w/flat.xml")
         self.mj_data = mj.MjData(self.model)
         self.viewer = mj_viewer.launch_passive(
             self.model, self.mj_data, show_left_ui=False, show_right_ui=False
@@ -60,7 +60,7 @@ class StandingDog:
 
     def reset(self):
         # reset qpos for floating base
-        self.mj_data.qpos[0:3] = [-1, 4.3, 0.59]
+        self.mj_data.qpos[0:3] = [0, 0, 0.59]
         self.mj_data.qpos[3:7] = [ 0.707, 0, -0.707, 0]
         self.mj_data.qpos[7:] = self.default_joint_pos.copy()
         mj.mj_step(self.model, self.mj_data)
@@ -98,55 +98,57 @@ class StandingDog:
             x_diff = A_1^(-1) * A_2 * x + A_1^(-1) * B_1 * u
         """
 
-        A_1 = np.array([[1, 0, 0, 0, 0, 0],
-                        [0, M+2*m+2*J_w/r**2, 0, M*L, 0, 0],
-                        [0, 0, 1, 0, 0, 0],
-                        [0, -2*L*(m+J_w/r**2), 0, J_p, 0, 0],
-                        [0, 0, 0, 0, 1, 0],
-                        [0, 0, 0, 0, 0, D*m+(2*J_d)/D+(D*J_w)/(r**2)]
+        A_1 = np.array([[1, 0, 0, 0],
+                        [0, M+2*m+2*J_w/r**2, 0, M*L],
+                        [0, 0, 1, 0],
+                        [0, -2*L*(m+J_w/r**2), 0, J_p],
                         ])
-        A_2 = np.array([[0, 1, 0, 0, 0, 0],
-                        [0, 0, 0, 0, 0, 0],
-                        [0, 0, 0, 1, 0, 0],
-                        [0, 0, M*g*L, 0, 0, 0],
-                        [0, 0, 0, 0, 0, 1],
-                        [0, 0, 0, 0, 0, 0]
+        A_11 = np.array([[1, 0],
+                        [0, D*m+(2*J_d)/D+(D*J_w)/(r**2)]
                         ])
-        B_1 = np.array([[0, 0], 
-                        [1/r, 1/r],
-                        [0, 0],
-                        [-(1+1/r), -(1+1/r)],
-                        [0, 0],
-                        [1/r, 1/r]
+        
+        A_2 = np.array([[0, 1, 0, 0],
+                        [0, 0, 0, 0],
+                        [0, 0, 0, 1],
+                        [0, 0, M*g*L, 0]
+                        ])
+        A_22 = np.array([[0, 1],
+                         [0, 0,]
+                         ])
+        B_1 = np.array([[0], 
+                        [2/r],
+                        [0],
+                        [-2*(1+1/r)]
+                        ])
+        B_11 = np.array([[0],
+                        [1/r]
                         ])
         A = np.linalg.inv(A_1).dot(A_2)
         B = np.linalg.inv(A_1).dot(B_1)
-        input(f"A={A}, B={B}")
-        # 计算 Q_k
-        Q_k = [B]
-        for i in range(1, 6):
-            Q_k.append(np.linalg.matrix_power(A, i).dot(B))
-        Q_k = np.hstack(Q_k)
-        rank_Q = np.linalg.matrix_rank(Q_k)
-        input(Q_k)
-        input(rank_Q)
-        Q = np.diag([1, 1000, 1000, 1000, 1, 1])
-        R = np.array([[1, 0],
-                      [0, 1]])
+        Q = np.diag([1, 1000, 1000, 1000])
+        R = np.array([[1]])
         K, S, E = control.lqr(A, B, Q, R)
         print(f"K={K}")
-        return K
+        
+        A_d = np.linalg.inv(A_11).dot(A_22)
+        B_d = np.linalg.inv(A_11).dot(B_11)
+        Q_d = np.diag([100, 1])
+        R_d = ([[1]])
+        K_d, _ , _ = control.lqr(A_d, B_d, Q_d, R_d)
+        print(A_d, B_d, K_d)
+        return K, K_d
     
     def lqr_two_wheeled_robot(self, sim_time=5):
         """
         两轮平衡车模型，控制机器狗
         x1,x2,x3,x4, x5, x6分别为位置、速度、角度、角速度, 偏航角，偏航角速度
         """
-        K = self.compute_feedback_k()
+        K, K_d = self.compute_feedback_k()
         # 用来画图
         angle_ls, angle_diff_ls, pos_ls, vel_ls = [], [], [], []
         last_angle_val, angle_integral = 0, 0
         last_yangle_val, yangle_integral = 0, 0
+        last_zangle_val, zangle_integral = 0, 0
         last_speed = 0
 
         start_time = self.mj_data.time
@@ -156,17 +158,19 @@ class StandingDog:
             # 利用baselink中心与轮子质心的连线与z轴夹角作为目标角度
             angle_diff, angle_val, angle_integral = self.compute_angle_diff_inter(last_angle_val, angle_integral, axis="x")
             last_angle_val = angle_val
-            angle_diff = angle_diff/self.sim_dt   
 
             # NOTE:以质心与轮子质心y轴向夹角为目标，控制横向平衡
-            yangle_error_diff, yangle_val, yangle_integral = self.compute_angle_diff_inter(last_yangle_val, yangle_integral, "y")
+            yangle_diff, yangle_val, yangle_integral = self.compute_angle_diff_inter(last_yangle_val, yangle_integral, "y")
             last_yangle_val = yangle_val
             
             yangle_kp = 0.1
             yangle_ki = 0
-            yangle_kd = 0.1
-            y_sum_term = yangle_kp * yangle_val + yangle_ki * yangle_integral + yangle_kd * yangle_error_diff
+            yangle_kd = 0.001
+            y_sum_term = yangle_kp * yangle_val + yangle_ki * yangle_integral + yangle_kd * yangle_diff
             
+            # NOTE: 车的偏航角与偏航角速度
+            zangle_diff, zangle_val, zangle_integral = self.compute_angle_diff_inter(last_zangle_val, zangle_integral, "z")
+            last_zangle_val = zangle_val
 
             # 获取IMU数据，并转换为世界坐标系下的加速度和角速度
             imu_gyro, imu_quat_wxyz, imu_euler, imu_acc, frame_vel, frame_pos =  self.imu_data()
@@ -187,12 +191,16 @@ class StandingDog:
             pos_ls.append(0)
             vel_ls.append(wheel_vel)
 
-            x_v, y_v = control_car(speed=last_speed, dt=self.sim_dt)
-            last_speed = x_v
+            # x_v, y_v = control_car(speed=last_speed, dt=self.sim_dt)
+            # last_speed = x_v
             # x1,x2,x3,x4, x5, x6分别为位置、速度、角度、角速度
-            x_1, x_2, x_3, x_4 = wheel_pos, wheel_vel-x_v, angle_val, angle_diff
+            x_1, x_2, x_3, x_4 = wheel_pos, wheel_vel, angle_val, angle_diff
             x = np.array([x_1, x_2, x_3, x_4])
             u = -K.dot(x)
+            x_5, x_6 = zangle_val, zangle_diff
+            x_d = np.array([x_5, x_6])
+            u_d = -K_d.dot(x_d)
+            # input(f"{u[0]}, {u_d[0]}")
             # input("----------------------------------")
             # 移动目标
             movetime = 0
@@ -208,9 +216,9 @@ class StandingDog:
                 torqe_kp, torqe_kd = 100.0, 1.0
                 # if wheel actuator
                 if idx == self.wheel_idx[2]:        
-                    self.mj_data.ctrl[idx] = u[0]
+                    self.mj_data.ctrl[idx] = u[0] - u_d[0]/2
                 elif idx == self.wheel_idx[3]:        
-                    self.mj_data.ctrl[idx] = u[0]
+                    self.mj_data.ctrl[idx] = u[0] + u_d[0]/2
                 # 移动前髋关节
                 elif idx in self.thigh_idx[:2]:
                     self.mj_data.ctrl[idx] = torqe_kp * (
@@ -258,15 +266,26 @@ class StandingDog:
                     img_name="state"
         )
 
-    def compute_angle_diff_inter(self, last_xangle_error_val, xangle_integral, axis="x"):
+    def compute_angle_diff_inter(self, last_angle_val, angle_integral, axis="x"):
+        if axis=='z':
+            imu_quat_wxyz = self.mj_data.sensor("imu_quat").data.astype(np.double)  # w, x, y, z
+            imu_quat_xyzw = np.roll(imu_quat_wxyz, -1)
+            rotate_matrix = Rotation.from_quat(imu_quat_xyzw).as_matrix()
+            new_v = rotate_matrix.dot(np.array([0, 0, -1]))
+            new_v[2] = 0
+            cos_theta = np.dot(new_v, np.array([1, 0, 0]))/np.linalg.norm(new_v)
+            angle_val = np.arccos(cos_theta)
+            angle_diff = (angle_val - last_angle_val)/self.sim_dt
+            angle_integral += angle_val
+            return angle_diff, angle_val, angle_integral
+            
+
         wheels_com, _ = self.wheels_com
         com2wheel_angle = compute_angle(self.base_link_com, wheels_com, axis=axis)
-        xangle_error_val = np.pi / 2 - com2wheel_angle
-        xangle_error_diff = xangle_error_val - last_xangle_error_val
-        last_xangle_error_val = xangle_error_val
-        xangle_integral += xangle_error_val
-
-        return xangle_error_diff, xangle_error_val, xangle_integral
+        angle_val = np.pi / 2 - com2wheel_angle
+        angle_diff = (angle_val - last_angle_val)/self.sim_dt
+        angle_integral += angle_val
+        return angle_diff, angle_val, angle_integral
     
     def imu_data(self):
         """
