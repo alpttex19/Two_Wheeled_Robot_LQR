@@ -1,41 +1,66 @@
 import numpy as np
 import mujoco as mj
 import mujoco.viewer as mj_viewer
-from scipy.spatial.transform import Rotation
+
+import matplotlib.animation as animation
 import matplotlib.pyplot as plt
 import mediapy as media
 from loguru import logger
-import control
+import control, time, threading, socket, struct
+import queue
 
+from wheeled_go1 import Wheeled_Go1
+
+from scipy.spatial.transform import Rotation
 from utils.KF import SensorFusionKalman
 from utils.utils import compute_angle, render_sphere, plot_list, is_forward
 from utils.key_board import control_car
+from utils.utils import oscilloscope
+
+
+from config.go1_conf import Robot_Conf 
 
 Floating_base_pos_offset = 7
 Floating_base_vel_offset = 6
+# 数据队列，用于线程间通信
+data_queue = queue.Queue(maxsize=100)
 
+class StandingDog(Wheeled_Go1):
+    def __init__(self, robot_type, robot_model):
+        if robot_model == 'go1w':
+            super.__init__(robot_type)
+        
+        assert robot_type in ['real', 'mujoco']
+        self.robot_type = robot_type
+        assert robot_model in ['go1w', 'go2w']
+        self.robot_model = robot_model
+        if self.robot_model == 'go2w':
+            xml_path = "./resources/go2w/flat.xml"
+            self.base_body_name = "base_link"
+            self.R_wheel_name = ["RR_wheel_link", "RL_wheel_link"]
 
-class StandingDog:
-    def __init__(self):
-        self.model = mj.MjModel.from_xml_path("./resources/go2w/flat.xml")
+        self.model = mj.MjModel.from_xml_path(xml_path)
         self.mj_data = mj.MjData(self.model)
         self.viewer = mj_viewer.launch_passive(
             self.model, self.mj_data, show_left_ui=False, show_right_ui=False
         )
-        self.set_viewer_camera(body_name="base_link")
+        if self.robot_type == 'mujoco':
+            self.set_viewer_camera(body_name=self.base_body_name)
         self.constant_buffers()
         self.reset()
 
 
     def constant_buffers(self):
-        self.wheel_idx = [3, 7, 11, 15] # 轮子
-        self.knee_idx = [2, 6, 10, 14] # 膝关节
-        self.thigh_idx = [1, 5, 9, 13] # 髋关节
-        self.Front_link_idx = [0,   3, 4, 5,   7, 8, 9]
+        self.wheel_idx = Robot_Conf.wheel_idx # 轮关节
+        self.knee_idx  = Robot_Conf.knee_idx  # 膝关节
+        self.thigh_idx = Robot_Conf.thigh_idx # 髋关节
+        self.Front_link_idx = Robot_Conf.Front_link_idx
+        self.default_joint_pos = Robot_Conf.default_joint_pos
+
         self.base_link_com = self.mj_data.subtree_com[1] # 0是世界，1是base_link
         self.base_link_mass = self.model.body_mass[1]
-        self.R_wheel_id = [mj.mj_name2id(self.model, mj.mjtObj.mjOBJ_BODY, "RR_wheel_link"),
-                            mj.mj_name2id(self.model, mj.mjtObj.mjOBJ_BODY, "RL_wheel_link")]
+        self.R_wheel_id = [mj.mj_name2id(self.model, mj.mjtObj.mjOBJ_BODY, self.R_wheel_name[0]),
+                            mj.mj_name2id(self.model, mj.mjtObj.mjOBJ_BODY, self.R_wheel_name[1])]
         self.com_geom_id = -1
         self.com_projection_geom_id = -1
         self.wheel_com_geom_id = -1
@@ -60,9 +85,9 @@ class StandingDog:
 
     def reset(self):
         # reset qpos for floating base
-        self.mj_data.qpos[0:3] = [0, 0, 0.59]
-        self.mj_data.qpos[3:7] = [ 0.707, 0, -0.707, 0]
-        self.mj_data.qpos[7:] = self.default_joint_pos.copy()
+        self.mj_data.qpos[0:3] = Robot_Conf.base_pos
+        self.mj_data.qpos[3:7] = Robot_Conf.base_quat
+        self.mj_data.qpos[7:]  = Robot_Conf.default_joint_pos
         mj.mj_step(self.model, self.mj_data)
 
     def run(self, sim_time=5):
@@ -122,7 +147,7 @@ class StandingDog:
                         ])
         A = np.linalg.inv(A_1).dot(A_2)
         B = np.linalg.inv(A_1).dot(B_1)
-        Q = np.diag([1, 1000, 1000, 1000, 100, 1])
+        Q = np.diag([1, 1000, 100, 100, 1, 100])
         R = np.array([[1, 0],
                       [0, 1]])
         K, S, E = control.lqr(A, B, Q, R)
@@ -142,6 +167,7 @@ class StandingDog:
         last_zangle_val, zangle_integral = 0, 0
         last_speed = 0
         last_zangle = 0
+        wheel_pos = 0
 
         start_time = self.mj_data.time
         while self.mj_data.time - start_time < sim_time:
@@ -155,9 +181,9 @@ class StandingDog:
             yangle_diff, yangle_val, yangle_integral = self.compute_angle_diff_inter(last_yangle_val, yangle_integral, "y")
             last_yangle_val = yangle_val
             
-            yangle_kp = 0.1
+            yangle_kp = 10
             yangle_ki = 0
-            yangle_kd = 0.001
+            yangle_kd = 0.1
             y_sum_term = yangle_kp * yangle_val + yangle_ki * yangle_integral + yangle_kd * yangle_diff
             
             # NOTE: 车的偏航角与偏航角速度
@@ -165,11 +191,11 @@ class StandingDog:
             last_zangle_val = zangle_val
 
             # 获取IMU数据，并转换为世界坐标系下的加速度和角速度
-            imu_gyro, imu_quat_wxyz, imu_euler, imu_acc, frame_vel, frame_pos =  self.imu_data()
+            # imu_gyro, imu_quat_wxyz, imu_euler, imu_acc, frame_vel, frame_pos =  self.imu_data()
 
             # 轮子的速度
             wheel_vel = (0.0859/2)*(self.mj_data.qvel[11+6] + self.mj_data.qvel[15+6])/2
-            wheel_pos = frame_pos[0]
+            wheel_pos += self.sim_dt*wheel_vel
 
             # 卡尔曼滤波
             self.kalman_filter.predict()
@@ -180,7 +206,7 @@ class StandingDog:
             # 添加列表，以备使用
             angle_ls.append(angle_val)
             angle_diff_ls.append(angle_diff)
-            pos_ls.append(0)
+            pos_ls.append(wheel_pos)
             vel_ls.append(wheel_vel)
 
             x_v, y_v = control_car(speed=last_speed, zangle=last_zangle, dt=self.sim_dt)
@@ -188,7 +214,8 @@ class StandingDog:
             last_zangle = y_v
             # x1,x2,x3,x4, x5, x6分别为位置、速度、角度、角速度
             x_1, x_2, x_3, x_4, x_5, x_6 = wheel_pos, wheel_vel, angle_val, angle_diff, zangle_val, zangle_diff
-            x = np.array([x_1, x_2-x_v, x_3, x_4, x_5+y_v, x_6])
+            x = np.array([x_1, x_2-x_v, x_3, x_4, x_5, x_6-1])
+            data_queue.put(np.array([x_1, x_2, x_3, x_4, x_5, x_6]))
             u = -K.dot(x)
             # input(f"{u}, {x}")
             # input("----------------------------------")
@@ -224,21 +251,21 @@ class StandingDog:
                 # 移动后髋关节
                 elif idx in self.thigh_idx[2:]:
                     self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx] + 0.2*movement
+                        self.default_joint_pos[idx]
                         - self.mj_data.qpos[idx + Floating_base_pos_offset]
                     ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
                 # 移动后膝关节
                 elif idx == self.knee_idx[2]:
                     self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx] - y_sum_term - 0.2*movement
+                        self.default_joint_pos[idx] - y_sum_term
                         - self.mj_data.qpos[idx + Floating_base_pos_offset]
                     ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
                 elif idx == self.knee_idx[3]:
                     self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx] + y_sum_term - 0.2*movement
+                        self.default_joint_pos[idx] + y_sum_term
                         - self.mj_data.qpos[idx + Floating_base_pos_offset]
                     ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
-                # if leg actuator     
+                # 其他关节，胯关节   
                 else:
                     self.mj_data.ctrl[idx] = torqe_kp * (
                         self.default_joint_pos[idx]
@@ -258,7 +285,11 @@ class StandingDog:
 
     def compute_angle_diff_inter(self, last_angle_val, angle_integral, axis="x"):
         if axis=='z':
-            imu_quat_wxyz = self.mj_data.sensor("imu_quat").data.astype(np.double)  # w, x, y, z
+            if self.robot_model == 'go1w':
+                quat_sensor = "BaseQuatWorldFrame"
+            else:
+                quat_sensor = "imu_quat"
+            imu_quat_wxyz = self.mj_data.sensor(quat_sensor).data.astype(np.double)  # w, x, y, z
             imu_quat_xyzw = np.roll(imu_quat_wxyz, -1)
             rotate_matrix = Rotation.from_quat(imu_quat_xyzw).as_matrix()
             new_v = rotate_matrix.dot(np.array([0, 0, -1]))
@@ -266,14 +297,22 @@ class StandingDog:
 
             cos_theta = np.dot(new_v, np.array([1, 0, 0]))/np.linalg.norm(new_v)
             angle_val = np.arccos(cos_theta)
+            
             if new_v[1]<0: angle_val = -angle_val
-            angle_diff = (angle_val - last_angle_val)/self.sim_dt
+            # 处理 当转角从pi变成-pi时的差分
+            if last_angle_val > np.pi/2 and angle_val < -np.pi/2:
+                angle_diff = (2*np.pi + angle_val - last_angle_val)/self.sim_dt
+            elif last_angle_val < -np.pi/2 and angle_val > np.pi/2:
+                angle_diff = (-2*np.pi + angle_val - last_angle_val)/self.sim_dt
+            else:
+                angle_diff = (angle_val - last_angle_val)/self.sim_dt
             angle_integral += angle_val
             return angle_diff, angle_val, angle_integral
             
         else:
-            wheels_com, _ = self.wheels_com
-            com2wheel_angle = compute_angle(self.base_link_com, wheels_com, axis=axis)
+            RR_wheel_com = self.mj_data.subtree_com[self.R_wheel_id[0]]
+            RL_wheel_com = self.mj_data.subtree_com[self.R_wheel_id[1]]
+            com2wheel_angle = compute_angle(self.base_link_com, RR_wheel_com, RL_wheel_com, axis=axis)
             angle_val = np.pi / 2 - com2wheel_angle
             angle_diff = (angle_val - last_angle_val)/self.sim_dt
             angle_integral += angle_val
@@ -322,18 +361,6 @@ class StandingDog:
         self.viewer.close()
 
     @property
-    def default_joint_pos(self):
-        hip_ab = 0.0
-        hip_ad = 1.08
-        knee = -2.2
-        default_joint_pos = np.array(
-            [-hip_ab, hip_ad, 1.1*knee, 0]
-            + [hip_ab, hip_ad, 1.1*knee, 0]
-            + [-hip_ab, 2.3 * hip_ad, 0.7 * knee, 0]
-            + [hip_ab, 2.3 * hip_ad, 0.7 * knee, 0]
-        )
-        return default_joint_pos
-    @property
     def wheels_com(self):
         """calculate the center of mass (CoM) of the wheels in world frame."""
         RR_wheel_mass = self.model.body_mass[self.R_wheel_id[0]]
@@ -341,9 +368,7 @@ class StandingDog:
         wheels_mass = RR_wheel_mass + RL_wheel_mass
         RR_wheel_com = self.mj_data.subtree_com[self.R_wheel_id[0]]
         RL_wheel_com = self.mj_data.subtree_com[self.R_wheel_id[1]]
-        wheels_com = (RR_wheel_mass * RR_wheel_com + RL_wheel_mass * RL_wheel_com) / (
-            wheels_mass
-        )
+        wheels_com = (RR_wheel_com + RL_wheel_com) / 2
         return wheels_com, wheels_mass
     @property
     def com(self):
@@ -381,8 +406,19 @@ class StandingDog:
             total_inertia += part_inertia
         return total_inertia
 
+def main():
+    dog = StandingDog(robot_type="mujoco", robot_model="go2w")
+    try:
+        # 创建并启动绘图线程
+        simulate_thread = threading.Thread(target=dog.lqr_two_wheeled_robot, args=(60,), daemon=True)
+        simulate_thread.start()
+        oscilloscope(data_queue, n_data=6)
+    finally:
+        dog.close()
+        global over
+        over = True
+        if dog.robot_type == 'real':
+            dog.send_wheel_motor_command()  # 让轮子别转了
+
 if __name__ == "__main__":
-    dog = StandingDog()
-    dog.lqr_two_wheeled_robot(sim_time=60)
-    dog.close()
-    
+    main()

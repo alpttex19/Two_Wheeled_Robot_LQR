@@ -1,7 +1,9 @@
 import mujoco as mj
 import numpy as np
 import matplotlib.pyplot as plt
-import mediapy as media
+import time
+import matplotlib.pyplot as plt
+import matplotlib.animation as animation
 
 from scipy.spatial.transform import Rotation
 
@@ -19,6 +21,45 @@ def plot_list(data_ls:list, data_name:list, img_name:str):
     plt.legend()
     plt.savefig(f"./img_result/{img_name}.png")
 
+# 绘图线程
+def oscilloscope(data_queue, n_data):
+    """
+    用来实时画出状态变量的函数，
+    params:
+        date_queue存储数据的队列
+        n_data每一个数据的长度
+    """
+    # 初始化绘图
+    fig, ax = plt.subplots()
+    x_data = []
+    y_data = [[] for _ in range(n_data)]  # 初始化 y_data 列表，包含 n_data 个子列表
+    lines = [ax.plot([], [], lw=2, label=f'Var_{i}')[0] for i in range(n_data)]
+    ax.set_xlim(0, 10)  # 显示10秒的时间窗口
+    ax.set_ylim(-3.2, 3.2)
+    ax.legend()
+
+    # 更新绘图函数
+    def update(frame):
+        nonlocal x_data, y_data
+        while not data_queue.empty():
+            y = data_queue.get()  # 从队列中获取数据
+            x_data.append(time.time())  # 时间戳
+            for i in range(n_data):
+                y_data[i].append(y[i])
+            # 保持时间窗口
+            if len(x_data) > 1 and x_data[-1] - x_data[0] > 10:
+                x_data.pop(0)
+                for i in range(n_data):
+                    y_data[i].pop(0)
+
+        for i in range(n_data):
+            lines[i].set_data([t - x_data[0] for t in x_data], y_data[i])
+        return lines
+
+    # 使用动画更新图像
+    ani = animation.FuncAnimation(fig, update, blit=True, interval=50, cache_frame_data=False)
+    plt.show()
+
 def is_forward(quat):
     r = Rotation.from_quat(quat)
     direction_vector = r.apply([1, 0, 0])  # 计算前向向量
@@ -30,20 +71,24 @@ def is_forward(quat):
         return False
 
 
-def compute_angle(com, wheels_com, axis="x"):
+def compute_angle(com, RR_wheel_com, RL_wheel_com, axis="x"):
     """
     计算质心与轮子质心的夹角
     """
-    v = com - wheels_com
+    AB = np.array(RR_wheel_com) - np.array(com)
+    AC = np.array(RL_wheel_com) - np.array(com)
+    robot_normal = np.cross(AC, AB)
+    horizontal_normal = np.array([0, 0, 1])
     if axis == "x":
-        vx = np.array([abs(com[0] - wheels_com[0]), 0, 0])
+        cos_theta = np.dot(robot_normal, horizontal_normal) / (np.linalg.norm(robot_normal)*np.linalg.norm(horizontal_normal))
+        theta = np.arccos(cos_theta)
+        return theta
     elif axis == "y":
-        vx = np.array([0, abs(com[1] - wheels_com[1]), 0])
-    v_length = np.linalg.norm(v) + 1e-6
-    vx_length = np.linalg.norm(vx) + 1e-6
-    dot_product = np.dot(v, vx)
-    theta = np.arccos(dot_product / (v_length * vx_length))    
-    return theta
+        intersec_normal = np.cross(robot_normal, horizontal_normal)
+        robot_yvertical = com - (RR_wheel_com + RL_wheel_com)/2
+        cos_theta = np.dot(intersec_normal, robot_yvertical) / (np.linalg.norm(intersec_normal)*np.linalg.norm(robot_yvertical))
+        theta = np.arccos(cos_theta)
+        return theta
 
 def render_sphere(
         viewer,
