@@ -12,7 +12,8 @@ import queue
 from wheeled_go1 import Wheeled_Go1
 
 from scipy.spatial.transform import Rotation
-from utils.KF import SensorFusionKalman
+from utils.kalmanfilter import SensorFusionKalman
+from utils.path_plan import PathPlan
 from utils.utils import compute_angle, render_sphere, plot_list, is_forward
 from utils.key_board import control_car
 from utils.utils import oscilloscope
@@ -54,6 +55,7 @@ class StandingDog(Wheeled_Go1):
         self.wheel_idx = Robot_Conf.wheel_idx # 轮关节
         self.knee_idx  = Robot_Conf.knee_idx  # 膝关节
         self.thigh_idx = Robot_Conf.thigh_idx # 髋关节
+        self.hip_idx   = Robot_Conf.hip_idx   # 胯关节
         self.Front_link_idx = Robot_Conf.Front_link_idx
         self.default_joint_pos = Robot_Conf.default_joint_pos
 
@@ -90,14 +92,6 @@ class StandingDog(Wheeled_Go1):
         self.mj_data.qpos[7:]  = Robot_Conf.default_joint_pos
         mj.mj_step(self.model, self.mj_data)
 
-    def run(self, sim_time=5):
-        start_time = self.mj_data.time
-
-        while self.mj_data.time - start_time < sim_time:
-            # mj.mj_step(self.model, self.mj_data)
-            self.render_points()
-            self.viewer.sync()
-
     
     def compute_feedback_k(self):
         com, total_mass = self.com
@@ -105,7 +99,7 @@ class StandingDog(Wheeled_Go1):
         # 质心与两个轮子中心的距离
         L = np.linalg.norm(self.base_link_com - wheels_com)
         # 轮子半径
-        r = 0.0859/2
+        r = Robot_Conf.wheel_radius
         # 两个轮子之间的距离
         D = np.linalg.norm(self.mj_data.subtree_com[self.R_wheel_id[0]]
                            - self.mj_data.subtree_com[self.R_wheel_id[1]])
@@ -168,7 +162,7 @@ class StandingDog(Wheeled_Go1):
         last_speed = 0
         last_zangle = 0
         wheel_pos = 0
-
+        path_planner = PathPlan(x_goal=-3, y_goal=-2, theta_goal=0)
         start_time = self.mj_data.time
         while self.mj_data.time - start_time < sim_time:
             mj.mj_step(self.model, self.mj_data)
@@ -191,10 +185,10 @@ class StandingDog(Wheeled_Go1):
             last_zangle_val = zangle_val
 
             # 获取IMU数据，并转换为世界坐标系下的加速度和角速度
-            # imu_gyro, imu_quat_wxyz, imu_euler, imu_acc, frame_vel, frame_pos =  self.imu_data()
+            imu_gyro, imu_quat_wxyz, imu_euler, imu_acc, frame_vel, frame_pos =  self.imu_data()
 
             # 轮子的速度
-            wheel_vel = (0.0859/2)*(self.mj_data.qvel[11+6] + self.mj_data.qvel[15+6])/2
+            wheel_vel = (Robot_Conf.wheel_radius)*(self.mj_data.qvel[11+6] + self.mj_data.qvel[15+6])/2
             wheel_pos += self.sim_dt*wheel_vel
 
             # 卡尔曼滤波
@@ -208,17 +202,19 @@ class StandingDog(Wheeled_Go1):
             angle_diff_ls.append(angle_diff)
             pos_ls.append(wheel_pos)
             vel_ls.append(wheel_vel)
-
+            """
+            通过键盘控制速度和角速度
             x_v, y_v = control_car(speed=last_speed, zangle=last_zangle, dt=self.sim_dt)
             last_speed = x_v
             last_zangle = y_v
+            """
+            # print(f"imu_euler:{imu_euler}")
+            # v, omega = path_planner.compute_vel_omega(x=frame_pos[0], y=frame_pos[1], theta=zangle_val, cur_v=wheel_vel, cur_omega=zangle_diff)
             # x1,x2,x3,x4, x5, x6分别为位置、速度、角度、角速度
             x_1, x_2, x_3, x_4, x_5, x_6 = wheel_pos, wheel_vel, angle_val, angle_diff, zangle_val, zangle_diff
-            x = np.array([x_1, x_2-x_v, x_3, x_4, x_5, x_6-1])
-            data_queue.put(np.array([x_1, x_2, x_3, x_4, x_5, x_6]))
+            x = np.array([x_1, x_2, x_3, x_4, x_5, x_6])
+            data_queue.put(np.array([x_2, x_5, x_6]))
             u = -K.dot(x)
-            # input(f"{u}, {x}")
-            # input("----------------------------------")
             # 移动目标
             movetime = 0
             st_time = 4
@@ -228,49 +224,53 @@ class StandingDog(Wheeled_Go1):
                 movement = (movetime - (self.mj_data.time-st_time))
             else: 
                 movement = 0
-            # 保持锁定关节的位置和速度
-            for idx in range(12 + 4):
-                torqe_kp, torqe_kd = 100.0, 1.0
-                # if wheel actuator
-                if idx == self.wheel_idx[2]:        
-                    self.mj_data.ctrl[idx] = u[0]
-                elif idx == self.wheel_idx[3]:        
-                    self.mj_data.ctrl[idx] = u[1]
-                # 移动前髋关节
-                elif idx in self.thigh_idx[:2]:
-                    self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx] - 0.2*movement
-                        - self.mj_data.qpos[idx + Floating_base_pos_offset]
-                    ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
-                # 移动前膝关节
-                elif idx in self.knee_idx[:2]:
-                    self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx] + 0.2*movement
-                        - self.mj_data.qpos[idx + Floating_base_pos_offset]
-                    ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
-                # 移动后髋关节
-                elif idx in self.thigh_idx[2:]:
-                    self.mj_data.ctrl[idx] = torqe_kp * (
-                        self.default_joint_pos[idx]
-                        - self.mj_data.qpos[idx + Floating_base_pos_offset]
-                    ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
-                # 移动后膝关节
-                elif idx == self.knee_idx[2]:
-                    self.mj_data.ctrl[idx] = torqe_kp * (
+            torqe_kp, torqe_kd = 100.0, 1.0
+            # 两个轮子
+            self.mj_data.ctrl[self.wheel_idx[2]] = u[0]
+            self.mj_data.ctrl[self.wheel_idx[3]] = u[1]
+            torq_diff2leg = u[0] - u[1] # 为了防止两腿发生劈叉，将扭矩差分别施加在两腿髋关节
+            # 移动后膝关节
+            idx = self.knee_idx[2]
+            self.mj_data.ctrl[idx] = torqe_kp * (
                         self.default_joint_pos[idx] - y_sum_term
                         - self.mj_data.qpos[idx + Floating_base_pos_offset]
                     ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
-                elif idx == self.knee_idx[3]:
-                    self.mj_data.ctrl[idx] = torqe_kp * (
+            idx = self.knee_idx[3]
+            self.mj_data.ctrl[idx] = torqe_kp * (
                         self.default_joint_pos[idx] + y_sum_term
                         - self.mj_data.qpos[idx + Floating_base_pos_offset]
                     ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
-                # 其他关节，胯关节   
-                else:
-                    self.mj_data.ctrl[idx] = torqe_kp * (
+            # 移动后髋关节
+            idx = self.thigh_idx[2]
+            self.mj_data.ctrl[idx] = torqe_kp * (
                         self.default_joint_pos[idx]
                         - self.mj_data.qpos[idx + Floating_base_pos_offset]
-                    ) + torqe_kd * (0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
+                    ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset]
+                    ) + ((torq_diff2leg/2)/Robot_Conf.wheel_radius)*0.35
+            idx = self.thigh_idx[3]
+            self.mj_data.ctrl[idx] = torqe_kp * (
+                        self.default_joint_pos[idx]
+                        - self.mj_data.qpos[idx + Floating_base_pos_offset]
+                    ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset]
+                    ) - ((torq_diff2leg/2)/Robot_Conf.wheel_radius)*0.35
+            # 移动前髋关节
+            for idx in self.thigh_idx[:2]:
+                self.mj_data.ctrl[idx] = torqe_kp * (
+                    self.default_joint_pos[idx] - 0.2*movement
+                    - self.mj_data.qpos[idx + Floating_base_pos_offset]
+                ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
+            # 移动前膝关节
+            for idx in self.knee_idx[:2]:
+                self.mj_data.ctrl[idx] = torqe_kp * (
+                    self.default_joint_pos[idx] + 0.2*movement
+                    - self.mj_data.qpos[idx + Floating_base_pos_offset]
+                ) + torqe_kd * (0.0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
+            # 其他关节，胯关节   
+            for idx in np.hstack((self.hip_idx, self.wheel_idx[:2])):
+                self.mj_data.ctrl[idx] = torqe_kp * (
+                    self.default_joint_pos[idx]
+                    - self.mj_data.qpos[idx + Floating_base_pos_offset]
+                ) + torqe_kd * (0 - self.mj_data.qvel[idx + Floating_base_vel_offset])
                   
             if not self.viewer.is_running():
                 self.viewer.close
@@ -291,6 +291,12 @@ class StandingDog(Wheeled_Go1):
                 quat_sensor = "imu_quat"
             imu_quat_wxyz = self.mj_data.sensor(quat_sensor).data.astype(np.double)  # w, x, y, z
             imu_quat_xyzw = np.roll(imu_quat_wxyz, -1)
+            """
+            也可以直接使用角度计，但是一开始会出现较大波动，如何前几秒不控制转向角度，则可以使用
+            imu_euler = Rotation.from_quat(imu_quat_xyzw).as_euler("xyz")
+            if imu_euler[2]>0: angle_val = imu_euler[2] - np.pi
+            else: angle_val = imu_euler[2] + np.pi
+            """
             rotate_matrix = Rotation.from_quat(imu_quat_xyzw).as_matrix()
             new_v = rotate_matrix.dot(np.array([0, 0, -1]))
             new_v[2] = 0
@@ -369,6 +375,7 @@ class StandingDog(Wheeled_Go1):
         RR_wheel_com = self.mj_data.subtree_com[self.R_wheel_id[0]]
         RL_wheel_com = self.mj_data.subtree_com[self.R_wheel_id[1]]
         wheels_com = (RR_wheel_com + RL_wheel_com) / 2
+
         return wheels_com, wheels_mass
     @property
     def com(self):
@@ -410,9 +417,9 @@ def main():
     dog = StandingDog(robot_type="mujoco", robot_model="go2w")
     try:
         # 创建并启动绘图线程
-        simulate_thread = threading.Thread(target=dog.lqr_two_wheeled_robot, args=(60,), daemon=True)
+        simulate_thread = threading.Thread(target=dog.lqr_two_wheeled_robot, args=(120,), daemon=True)
         simulate_thread.start()
-        oscilloscope(data_queue, n_data=6)
+        oscilloscope(data_queue, n_data=3)
     finally:
         dog.close()
         global over
