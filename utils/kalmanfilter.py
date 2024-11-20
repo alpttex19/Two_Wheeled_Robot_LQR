@@ -36,8 +36,10 @@ class SensorFusionKalman:
         self.kf.predict()
 
     def update(self, angle_measurement, angular_velocity_measurement):
+        self.predict()
         # 使用传感器测量更新状态
         self.kf.update(np.array([angle_measurement, angular_velocity_measurement]))
+        return self.get_estimate()
 
     def get_estimate(self):
         # 获取当前状态估计
