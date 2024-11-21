@@ -18,6 +18,8 @@ from utils.path_plan import PathPlan
 from utils.utils import compute_angle, render_sphere, plot_list, is_forward
 from utils.key_board import control_car
 from utils.utils import oscilloscope
+from utils.isaacgym_utils import quat_rotate
+from loguru import logger
 
 
 Floating_base_pos_offset = 7
@@ -29,7 +31,7 @@ class StandingDog(Wheeled_Go1):
     def __init__(self, env_type):
         super().__init__(env_type)        
         self.env_type = env_type
-        self.do_visualize = False
+        self.do_visualize = True
         if self.do_visualize:
             self.viewer = mj_viewer.launch_passive(
                 self.model, self.mj_data, show_left_ui=False, show_right_ui=False
@@ -84,7 +86,7 @@ class StandingDog(Wheeled_Go1):
         base_link_com  = self.mj_data.subtree_com[1]
         L = np.linalg.norm(base_link_com - wheels_com)
         # 轮子半径
-        r = self.wheel_radius
+        r = self.r
         # 两个轮子之间的距离
         D = np.linalg.norm(self.mj_data.subtree_com[self.R_wheel_id[0]]
                            - self.mj_data.subtree_com[self.R_wheel_id[1]])
@@ -151,9 +153,9 @@ class StandingDog(Wheeled_Go1):
 
         # 轮子的速度
         if self.robot_model=='go1w':
-            wheel_vel = (self.wheel_radius)*(-self.mj_data.qvel[11+6] + self.mj_data.qvel[15+6])/2
+            wheel_vel = (self.r)*(-self.mj_data.qvel[11+6] + self.mj_data.qvel[15+6])/2
         elif self.robot_model=='go2w':
-            wheel_vel = (self.wheel_radius)*(self.mj_data.qvel[11+6] + self.mj_data.qvel[15+6])/2
+            wheel_vel = (self.r)*(self.mj_data.qvel[11+6] + self.mj_data.qvel[15+6])/2
         self.wheel_pos += self.sim_dt*wheel_vel
 
         # 卡尔曼滤波
@@ -163,8 +165,10 @@ class StandingDog(Wheeled_Go1):
         # x1,x2,x3,x4, x5, x6分别为位置、速度、角度、角速度
         x_1, x_2, x_3, x_4, x_5, x_6 = self.wheel_pos, wheel_vel, angle_val, angle_diff, zangle_val, zangle_diff
         x = np.array([x_1, x_2, x_3, x_4, x_5, x_6])
-        data_queue.put(np.array([x_1, x_2, x_3, x_4, x_5, x_6]))
         u = -K.dot(x)
+        # data_queue.put(np.array([x_1, x_2, x_3, x_4, x_5, x_6]))
+        # input(f"Press any key to ")
+        logger.warning(f"x = {x},u={u}")
         return u, y_sum_term
 
     def compute_motor_ctrl(self, K):
@@ -174,17 +178,16 @@ class StandingDog(Wheeled_Go1):
         desired_motor_torque = np.zeros(shape=16, dtype=np.float32)
 
         u, y_sum_term = self.compute_R_wheel_ctrl(K)
+        torq_diff2leg = u[0] - u[1] # 为了防止两腿发生劈叉，将扭矩差分别施加在两腿髋关节
         if self.robot_model == 'go1w':
-            u[0] = -u[0]
-            torq_diff2leg = u[0] + u[1] # 为了防止两腿发生劈叉，将扭矩差分别施加在两腿髋关节
-        elif self.robot_model == 'go2w':
-            torq_diff2leg = u[0] - u[1]
-
+            u[0] = -u[0] # go1 and go2 have little difference
+        
+        logger.warning(torq_diff2leg)
         desired_motor_pos = self.default_joint_pos
         desired_motor_pos[self.knee_idx[2]] = self.default_joint_pos[self.knee_idx[2]]  # - y_sum_term
         desired_motor_pos[self.knee_idx[3]] = self.default_joint_pos[self.knee_idx[3]]  # + y_sum_term
         desired_motor_torque[self.wheel_idx[2:]] = u
-        desired_motor_torque[self.thigh_idx[2:]] = [((torq_diff2leg/2)/self.wheel_radius)*0.35, -((torq_diff2leg/2)/self.wheel_radius)*0.35]
+        desired_motor_torque[self.thigh_idx[2:]] = [((torq_diff2leg/2)/self.r)*0.35, -((torq_diff2leg/2)/self.r)*0.35]
 
         kp = np.zeros(shape=16, dtype=np.float32) + 100
         kd = np.zeros(shape=16, dtype=np.float32) + 1.0
@@ -224,12 +227,13 @@ class StandingDog(Wheeled_Go1):
             self.send_motor_command(ctrl)
             self.unpack_raw_state()
             self.derive_state()
-            self.state_estimator.update()
+            if self.robot_model=='go1w':
+                self.state_estimator.update()
             self.check_termination()
             if self.do_visualize:
                 if not self.viewer.is_running():
                     self.viewer.close
-                    return
+                    exit(-1)
                 self.render_points()
                 self.viewer.sync()
         elif self.env_type=='real':
@@ -387,9 +391,12 @@ def main():
     dog = StandingDog(env_type="mujoco")
     try:
         # 创建并启动绘图线程
-        simulate_thread = threading.Thread(target=dog.step, args=(120,), daemon=True)
-        simulate_thread.start()
-        oscilloscope(data_queue, n_data=6)
+        dog.step(120)
+        # simulate_thread = threading.Thread(target=dog.step, args=(120,), daemon=True)
+        # simulate_thread.start()
+        # oscilloscope(data_queue, n_data=6)
+    except Exception as e:
+        print(f"error ={e}")
     finally:
         dog.close()
         global over

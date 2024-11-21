@@ -17,7 +17,7 @@ class Wheeled_Go2:
 
     def _init_buffers(self):
         self.desired_body_height = 0.35
-        self.wheel_radius = Go2_Conf.wheel_radius
+        self.r = Go2_Conf.r
         self.wheel_idx = Go2_Conf.wheel_idx # 轮关节
         self.knee_idx  = Go2_Conf.knee_idx  # 膝关节
         self.thigh_idx = Go2_Conf.thigh_idx # 髋关节
@@ -45,3 +45,6 @@ class Wheeled_Go2:
             self.dof_vel = self.mj_data.qvel.astype(np.float32)[[i + 6 for i in range(16)]]
             imu_quat_wxyz = self.mj_data.sensor("imu_quat").data.astype(np.double)  # w, x, y, z
             self.base_quat = np.roll(imu_quat_wxyz, -1)
+
+    def derive_state(self):
+        pass

@@ -95,7 +95,7 @@ class Wheeled_Go1:
 
             # send zero command to ensure the connection
             for _ in range(100):
-                self.send_leg_motor_command(do_nothing=True)
+                self.send_leg_motor_command(ctrl=None, do_nothing=True)
                 self.go1_raw_state = self.go1_interface.receive_observation()
                 time.sleep(0.001)
 
@@ -126,7 +126,7 @@ class Wheeled_Go1:
             self.mj_data.qpos[3:7] = Go1_Conf.base_quat
             self.mj_data.qpos[[i + 7 for i in range(16)]] = self.dof_init_pos
             self.mj_data.qvel[:] = 0.0
-            for _ in range(80):
+            for _ in range(10):
                 self.step_low_level({'pos': self.dof_init_pos,
                                      'kp': np.zeros(shape=(16,), dtype=np.float32) + 100.0,
                                      'vel': np.zeros(shape=(16,), dtype=np.float32),
@@ -159,14 +159,27 @@ class Wheeled_Go1:
         # echo "wr" | sudo -S ip route add 192.168.123.0/24 via 192.168.125.161 dev enx6c1ff7061d19
         os.system('ping -c 3 -i 0.2 192.168.123.10')  # ping三下, 间隔0.2s
     
-    def send_leg_motor_command(self, ctrl):
-        assert ctrl is not None
+    def send_leg_motor_command(self, ctrl, do_nothing=False):
+        if do_nothing:
+            pos = np.zeros(shape=12, dtype=np.float32)
+            kp = np.zeros(shape=12, dtype=np.float32)
+            vel = np.zeros(shape=12, dtype=np.float32)
+            kd = np.zeros(shape=12, dtype=np.float32) + 1.0
+            tor = np.zeros(shape=12, dtype=np.float32)
+        else:
+            assert ctrl is not None
+            pos = ctrl['pos'][self.leg_idx]  # desired pos
+            kp = ctrl['kp'][self.leg_idx]    # kp
+            vel = ctrl['vel'][self.leg_idx]    # desired vel
+            kd = ctrl['kd'][self.leg_idx]    # kd, 阻尼
+            tor = ctrl['tor'][self.leg_idx]    # desired extra torque
+        
         low_cmd = np.zeros(shape=60, dtype=np.float32)
-        low_cmd[0::5] = ctrl['pos'][self.leg_idx]  # desired pos
-        low_cmd[1::5] = ctrl['kp'][self.leg_idx]    # kp
-        low_cmd[2::5] = ctrl['vel'][self.leg_idx]    # desired vel
-        low_cmd[3::5] = ctrl['kd'][self.leg_idx]    # kd, 阻尼
-        low_cmd[4::5] = ctrl['tor'][self.leg_idx]    # desired extra torque
+        low_cmd[0::5] = pos
+        low_cmd[1::5] = kp
+        low_cmd[2::5] = vel
+        low_cmd[3::5] = kd
+        low_cmd[4::5] = tor
         self.go1_interface.send_command(low_cmd)
         self.last_send_time = time.time()
     
@@ -207,6 +220,8 @@ class Wheeled_Go1:
             
             quat = self.mj_data.sensor("BaseQuatWorldFrame").data.astype(np.float32)  # w, x, y, z
             self.base_quat = np.roll(quat, -1)  # x, y, z, w
+            self.go1_raw_state.imu.accelerometer = self.mj_data.sensor("BaseLinAccBaseFrame").data.astype(np.float32)
+            self.go1_raw_state.imu.gyroscope = self.mj_data.sensor("BaseAngVelBaseFrame").data.astype(np.float32)
 
     def derive_state(self):
         # quantity from state estimator
@@ -251,8 +266,11 @@ class Wheeled_Go1:
         self.jacobian[9:12, 9:12] = jacobians[3, :, :]
 
     def check_termination(self):
-        gravity_rot = quat_rotate(self.base_quat, np.array([0.0, 0.0, 1.0], dtype=np.float32))
-        if gravity_rot[2] < 0 or self.go1_interface.terminate():
+        gravity_rot = quat_rotate(self.base_quat, np.array([1.0, 0.0, 0.0], dtype=np.float32))
+        go1_terminate = False
+        if self.env_type == 'real':
+            go1_terminate = self.go1_interface.terminate()
+        if gravity_rot[2] < 0 or go1_terminate:
             self.termination = True
             exit(-1)
 

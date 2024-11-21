@@ -1,7 +1,6 @@
 """
 isaacgym中, 欧拉角为依次绕ZYX固定轴(XYZ中间轴)旋转, 此代码中有关欧拉角的部分均遵循此规则
 """
-from isaacgym import gymapi
 
 import torch
 import csv
@@ -240,41 +239,6 @@ def save_dictconfig_as_yaml(dictconfig: DictConfig, yaml_path):
     f = open(yaml_path, 'x', encoding='utf-8')
     f.write(yaml_str)
     f.close()
-
-
-def print_asset_info(asset):
-    gym = gymapi.acquire_gym()
-    print("======== Asset info: ========")
-    num_bodies = gym.get_asset_rigid_body_count(asset)
-    num_joints = gym.get_asset_joint_count(asset)
-    num_dofs = gym.get_asset_dof_count(asset)
-    print('Got %d bodies, %d joints, and %d DOFs' %
-          (num_bodies, num_joints, num_dofs))
-
-    # Iterate through bodies
-    print("Bodies:")
-    for i in range(num_bodies):
-        name = gym.get_asset_rigid_body_name(asset, i)
-        print(" %2d: '%s'" % (i, name))
-
-    # Iterate through joints
-    print("Joints:")
-    for i in range(num_joints):
-        name = gym.get_asset_joint_name(asset, i)
-        joint_type = gym.get_asset_joint_type(asset, i)
-        type_name = gym.get_joint_type_string(joint_type)
-        print(" %2d: '%s' (%s)" % (i, name, type_name))
-
-    # iterate through degrees of freedom (DOFs)
-    print("DOFs:")
-    for i in range(num_dofs):
-        name = gym.get_asset_dof_name(asset, i)
-        dof_type = gym.get_asset_dof_type(asset, i)
-        type_name = gym.get_dof_type_string(dof_type)
-        print(" %2d: '%s' (%s)" % (i, name, type_name))
-
-    return {'num_bodies': num_bodies, 'num_joints': num_joints, 'num_dofs': num_dofs}
-
 
 def mark_point_with_cube(points: torch.FloatTensor, edge_length=0.1):
     """
