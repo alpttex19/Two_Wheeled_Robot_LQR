@@ -57,7 +57,7 @@ class Wheeled_Go1:
         self.base_ang_vel = np.zeros(shape=(3,), dtype=np.float32)
         self.base_ang_acc = np.zeros(shape=(3,), dtype=np.float32)
 
-        self.dof_init_pos = [i for i in Go1_Conf.default_joint_pos if i not in Go1_Conf.wheel_idx]
+        self.dof_init_pos = Go1_Conf.default_joint_pos
         self.leg_idx = Go1_Conf.leg_idx
         
         self.state_estimator = RobotStateEstimator(self, use_external_contact_estimator=False)
@@ -108,10 +108,10 @@ class Wheeled_Go1:
             self.mj_data.qvel[:] = 0.0
             for _ in range(80):
                 self.step_low_level({'pos': self.dof_init_pos,
-                                     'kp': np.zeros(shape=(12,), dtype=np.float32) + 100.0,
-                                     'vel': np.zeros(shape=(12,), dtype=np.float32),
-                                     'kd': np.zeros(shape=(12,), dtype=np.float32) + 1.0,
-                                     'tor': np.zeros(shape=(12,), dtype=np.float32)})
+                                     'kp': np.zeros(shape=(16,), dtype=np.float32) + 100.0,
+                                     'vel': np.zeros(shape=(16,), dtype=np.float32),
+                                     'kd': np.zeros(shape=(16,), dtype=np.float32) + 1.0,
+                                     'tor': np.zeros(shape=(16,), dtype=np.float32)})
             self.last_reset_time = self.mj_data.time
         self.common_step_counter = 0
         self.state_estimator.reset()
@@ -188,7 +188,7 @@ class Wheeled_Go1:
             self.dof_vel = self.mjc_data.qvel.astype(np.float32)[[i + 6 for i in range(16)]]
             
             quat = self.mjc_data.sensor("BaseQuatWorldFrame").data.astype(np.float32)  # w, x, y, z
-            self.base_quat = np.array([quat[1], quat[2], quat[3], quat[0]], dtype=np.float32)  # x, y, z, w
+            self.base_quat = np.roll(quat, -1)  # x, y, z, w
             
             self.base_rpy = np.where(np.greater_equal(base_rpy, np.pi), base_rpy - 2.0 * np.pi, base_rpy)  # -pi ~ pi
             self.go1_raw_state.imu.accelerometer = self.mjc_data.sensor("BaseLinAccBaseFrame").data.astype(np.float32)

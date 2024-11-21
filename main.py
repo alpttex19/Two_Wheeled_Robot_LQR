@@ -209,45 +209,47 @@ class StandingDog(Wheeled_Go2):
             # TODO:需要改成MIT模式，并对代码进行修改
             self.send_wheel_motor_command() 
     
-    def unpack_raw_state(self):
-        self.dof_pos = self.mj_data.qpos.astype(np.float32)[[i + Floating_base_pos_offset for i in range(16)]]
-        self.dof_vel = self.mj_data.qvel.astype(np.float32)[[i + Floating_base_vel_offset for i in range(16)]]
     
-    def lqr_two_wheeled_robot(self, sim_time=5):
+    def step_low_level(self, ctrl):
+        if self.env_type=='mujoco':
+            self.send_motor_command(ctrl)
+            self.unpack_raw_state()
+            if self.robot_model=='go1w':
+                self.state_estimator.update()
+            if not self.viewer.is_running():
+                self.viewer.close
+                return
+            self.render_points()
+            self.viewer.sync()
+        elif self.env_type=='real':
+            self.send_motor_command(ctrl)
+            self.unpack_raw_state()
+            if self.robot_model=='go1w':
+                self.state_estimator.update()
+
+    
+    def step(self, sim_time):
         """
         两轮平衡车模型，控制机器狗
         x1,x2,x3,x4, x5, x6分别为位置、速度、角度、角速度, 偏航角，偏航角速度
         """
         K = self.compute_feedback_k()
-        start_time = self.mj_data.time
+        start_time = time.time()
         while self.mj_data.time - start_time < sim_time:
             ctrl = self.compute_motor_ctrl(K)
-            self.send_motor_command(ctrl)
-            self.unpack_raw_state()
-
-            if self.env_type=='mujoco':
-                if not self.viewer.is_running():
-                    self.viewer.close
-                    break
-                self.render_points()
-                self.viewer.sync()
+            self.step_low_level(ctrl)
+            
                   
 
     def compute_angle_diff_inter(self, last_angle_val, angle_integral, axis="x"):
         if axis=='z':
-            if self.robot_model == 'go1w':
-                quat_sensor = "BaseQuatWorldFrame"
-            elif self.robot_model == 'go2w':
-                quat_sensor = "imu_quat"
-            imu_quat_wxyz = self.mj_data.sensor(quat_sensor).data.astype(np.double)  # w, x, y, z
-            imu_quat_xyzw = np.roll(imu_quat_wxyz, -1)
             """
             也可以直接使用角度计，但是一开始会出现较大波动，如何前几秒不控制转向角度，则可以使用
             imu_euler = Rotation.from_quat(imu_quat_xyzw).as_euler("xyz")
             if imu_euler[2]>0: angle_val = imu_euler[2] - np.pi
             else: angle_val = imu_euler[2] + np.pi
             """
-            rotate_matrix = Rotation.from_quat(imu_quat_xyzw).as_matrix()
+            rotate_matrix = Rotation.from_quat(self.base_quat).as_matrix()
             new_v = rotate_matrix.dot(np.array([0, 0, -1]))
             new_v[2] = 0
 
@@ -367,7 +369,7 @@ def main():
     dog = StandingDog(env_type="mujoco")
     try:
         # 创建并启动绘图线程
-        simulate_thread = threading.Thread(target=dog.lqr_two_wheeled_robot, args=(120,), daemon=True)
+        simulate_thread = threading.Thread(target=dog.step, args=(120,), daemon=True)
         simulate_thread.start()
         oscilloscope(data_queue, n_data=6)
     finally:
