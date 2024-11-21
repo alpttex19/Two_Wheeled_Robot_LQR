@@ -6,6 +6,10 @@ import socket, struct, time, threading, os
 from config.go1_conf import Go1_Conf
 from utils.state_estimator import RobotStateEstimator
 
+import go1_interface
+from utils.vicon import Vicon
+from utils.isaacgym_utils import quat_to_rpy, quat_rotate, quat_to_rot_mat, quat_from_rpy
+
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 over = False
 
@@ -21,21 +25,30 @@ class Wheeled_Go1:
 
         self.model = mj.MjModel.from_xml_path(xml_path)
         self.mj_data = mj.MjData(self.model)
-        if self.env_type == 'real':
-            import go1_interface
-            from utils.vicon import Vicon
-            from utils.isaacgym_utils import quat_to_rpy, quat_rotate
+        self.model_for_cmpt = mj.MjModel.from_xml_path(filename=xml_path, assets=None)
+        self.mj_data_for_cmpt = mj.MjData(self.model_for_cmpt)
+        self._init_buffers()
 
+        self.go1_raw_state = go1_interface.LowState()
+        if self.env_type == 'real':
             self.go1_interface = go1_interface.RobotInterface(0xFF)
             if self.use_vicon:
                 self.vicon = Vicon()
                 self.vicon.reset()  # reset时请保持机器狗背部水平地标准趴姿在地上 
-        self._init_buffers()
+        self.state_estimator = RobotStateEstimator(self, use_external_contact_estimator=False)
+        
 
         
     def _init_buffers(self):
-        self.desired_body_height = 0.35
-        self.wheel_radius = Go1_Conf.wheel_radius
+        self.desired_body_height = 0.59
+        self.control_timestep = 0.002
+        self.last_reset_time = 0.0
+        self.l1 = Go1_Conf.l1
+        self.l2 = 0.213  # thigh link length
+        self.l3 = 0.213  # calf link length
+        self.d1 = 0.045  # toe-wheel eccentricity along calf
+        self.d2 = 0.02  # toe-wheel eccentricity perpendicular to calf
+        self.r = Go1_Conf.r
         self.wheel_idx = Go1_Conf.wheel_idx # 轮关节
         self.knee_idx  = Go1_Conf.knee_idx  # 膝关节
         self.thigh_idx = Go1_Conf.thigh_idx # 髋关节
@@ -49,18 +62,25 @@ class Wheeled_Go1:
         self.dof_vel = np.zeros(shape=(16,), dtype=np.float32)
         self.wheel_dof_vel = np.zeros(shape=(4,), dtype=np.float32)  # 前为正方向
 
-        self.lin_acc_raw = np.zeros(shape=(3,), dtype=np.float32)
-        self.ang_vel_raw = np.zeros(shape=(3,), dtype=np.float32)
+        self.base_rot_mat = np.zeros(shape=(3, 3), dtype=np.float32)
+        self.base_rot_mat_t = np.zeros(shape=(3, 3), dtype=np.float32)
+        self.base_rot_mat_only_yaw = np.zeros(shape=(3, 3), dtype=np.float32)
+
+        self.foot_pos_base_frame = np.zeros(shape=(4, 3), dtype=np.float32)
+        self.foot_contact_state = np.zeros(shape=(4,), dtype=np.bool_)
+        self.foot_contact_state[0:2] = False
+        self.foot_contact_state[2:4] = True
+
+        self.jacobian = np.zeros(shape=(12, 12), dtype=np.float32)
 
         self.base_pos = np.zeros(shape=(3,), dtype=np.float32)
         self.base_lin_vel = np.zeros(shape=(3,), dtype=np.float32)
         self.base_ang_vel = np.zeros(shape=(3,), dtype=np.float32)
         self.base_ang_acc = np.zeros(shape=(3,), dtype=np.float32)
 
+        self.hip_pos_base_frame = Go1_Conf.hip_pos_base_frame
         self.dof_init_pos = Go1_Conf.default_joint_pos
         self.leg_idx = Go1_Conf.leg_idx
-        
-        self.state_estimator = RobotStateEstimator(self, use_external_contact_estimator=False)
 
 
     def reset(self):
@@ -114,19 +134,20 @@ class Wheeled_Go1:
                                      'tor': np.zeros(shape=(16,), dtype=np.float32)})
             self.last_reset_time = self.mj_data.time
         self.common_step_counter = 0
-        self.state_estimator.reset()
         self.base_pos = Go1_Conf.base_pos
+        self.state_estimator.reset()
+        self.base_pos = np.array([0.0, 0.0, self.desired_body_height], dtype=np.float32)
         self.base_lin_vel *= 0.0
         self.base_ang_vel *= 0.0
-        self.base_lin_vel_base_frame *= 0.0
-        self.base_ang_vel_base_frame *= 0.0
         self.derive_state()
-        self.last_desired_contact_state = self.desired_contact_state.copy()
-        self.last_foot_contact_state = self.foot_contact_state.copy()
-        self.last_switch_contact_time = np.array(object=[self.time_since_reset()] * 4, dtype=np.float32)
-        self.last_switch_foot_pos_centered_base = self.foot_pos_base_frame.copy()
 
-   
+    def time_since_reset(self):
+        if self.env_type == 'real':
+            return time.time() - self.last_reset_time
+        elif self.env_type == 'mujoco':
+            return self.mj_data.time - self.last_reset_time
+
+
     @staticmethod
     def set_routing_table():
         # 若有线连接机器狗, 可能需要配置一下路由表
@@ -177,24 +198,15 @@ class Wheeled_Go1:
             self.dof_vel = np.array([motor.dq for motor in motor_list], dtype=np.float32)
             self.dof_acc = np.array([motor.ddq for motor in motor_list], dtype=np.float32)
             
-            self.base_quat[0:3] = np.array(self.go1_raw_state.imu.quaternion, dtype=np.float32)[1:4]
-            self.base_quat[3] = self.go1_raw_state.imu.quaternion[0]
-            base_rpy = np.array(self.go1_raw_state.imu.rpy, dtype=np.float32)
-            self.base_rpy = np.where(np.greater_equal(base_rpy, np.pi), base_rpy - 2.0 * np.pi, base_rpy)  # -pi ~ pi
-            self.lin_acc_raw = np.array(self.go1_raw_state.imu.accelerometer, dtype=np.float32)
-            self.ang_vel_raw = np.array(self.go1_raw_state.imu.gyroscope, dtype=np.float32)
-        elif self.env_type == 'mujoco':
-            self.dof_pos = self.mjc_data.qpos.astype(np.float32)[[i + 7 for i in range(16)]]
-            self.dof_vel = self.mjc_data.qvel.astype(np.float32)[[i + 6 for i in range(16)]]
-            
-            quat = self.mjc_data.sensor("BaseQuatWorldFrame").data.astype(np.float32)  # w, x, y, z
+            quat = np.array(self.go1_raw_state.imu.quaternion, dtype=np.float32)
             self.base_quat = np.roll(quat, -1)  # x, y, z, w
+
+        elif self.env_type == 'mujoco':
+            self.dof_pos = self.mj_data.qpos.astype(np.float32)[[i + 7 for i in range(16)]]
+            self.dof_vel = self.mj_data.qvel.astype(np.float32)[[i + 6 for i in range(16)]]
             
-            self.base_rpy = np.where(np.greater_equal(base_rpy, np.pi), base_rpy - 2.0 * np.pi, base_rpy)  # -pi ~ pi
-            self.go1_raw_state.imu.accelerometer = self.mjc_data.sensor("BaseLinAccBaseFrame").data.astype(np.float32)
-            self.go1_raw_state.imu.gyroscope = self.mjc_data.sensor("BaseAngVelBaseFrame").data.astype(np.float32)
-            self.lin_acc_raw = self.go1_raw_state.imu.accelerometer.copy()
-            self.ang_vel_raw = self.go1_raw_state.imu.gyroscope.copy()
+            quat = self.mj_data.sensor("BaseQuatWorldFrame").data.astype(np.float32)  # w, x, y, z
+            self.base_quat = np.roll(quat, -1)  # x, y, z, w
 
     def derive_state(self):
         # quantity from state estimator
@@ -209,20 +221,135 @@ class Wheeled_Go1:
             self.base_lin_vel_gt = self.vicon.base_lin_vel.copy()
             self.base_lin_vel_base_frame_gt = self.base_rot_mat_t.dot(self.base_lin_vel_gt)
         elif self.env_type == 'mujoco':
-            self.base_pos_gt = self.mjc_data.sensor("BasePosWorldFrame").data.astype(np.float32)
-            self.base_lin_vel_gt = self.mjc_data.sensor("BaseLinVelWorldFrame").data.astype(np.float32)
-            self.base_ang_vel_gt = self.mjc_data.sensor("BaseAngVelWorldFrame").data.astype(np.float32)
-            self.base_lin_vel_base_frame_gt = self.mjc_data.sensor("BaseLinVelBaseFrame").data.astype(np.float32)
-            self.base_ang_vel_base_frame_gt = self.mjc_data.sensor("BaseAngVelBaseFrame").data.astype(np.float32)
-            self.base_ang_acc = self.mjc_data.sensor("BaseAngAccWorldFrame").data.astype(np.float32)
-            self.foot_vel_gt = np.stack([self.mjc_data.sensor("FRLinVelWorldFrame").data.astype(np.float32),
-                                         self.mjc_data.sensor("FLLinVelWorldFrame").data.astype(np.float32),
-                                         self.mjc_data.sensor("RRLinVelWorldFrame").data.astype(np.float32),
-                                         self.mjc_data.sensor("RLLinVelWorldFrame").data.astype(np.float32)], axis=0)
+            self.base_pos_gt = self.mj_data.sensor("BasePosWorldFrame").data.astype(np.float32)
+            self.base_lin_vel_gt = self.mj_data.sensor("BaseLinVelWorldFrame").data.astype(np.float32)
+            self.base_ang_vel_gt = self.mj_data.sensor("BaseAngVelWorldFrame").data.astype(np.float32)
+            self.base_lin_vel_base_frame_gt = self.mj_data.sensor("BaseLinVelBaseFrame").data.astype(np.float32)
+            self.base_ang_vel_base_frame_gt = self.mj_data.sensor("BaseAngVelBaseFrame").data.astype(np.float32)
+            self.base_ang_acc = self.mj_data.sensor("BaseAngAccWorldFrame").data.astype(np.float32)
+            self.foot_vel_gt = np.stack([self.mj_data.sensor("FRLinVelWorldFrame").data.astype(np.float32),
+                                         self.mj_data.sensor("FLLinVelWorldFrame").data.astype(np.float32),
+                                         self.mj_data.sensor("RRLinVelWorldFrame").data.astype(np.float32),
+                                         self.mj_data.sensor("RLLinVelWorldFrame").data.astype(np.float32)], axis=0)
          
+         # derived quantity
+        self.base_rot_mat = quat_to_rot_mat(self.base_quat)
+        self.base_rot_mat_t = self.base_rot_mat.T
+
+        foot_pos_hip_frame = self.compute_foot_pos_hip_frame()
+        self.foot_pos_base_frame = foot_pos_hip_frame + self.hip_pos_base_frame
+        
+        base_quat_only_yaw = quat_from_rpy(np.zeros_like(self.base_rpy[0:1]),
+                                           np.zeros_like(self.base_rpy[1:2]),
+                                           self.base_rpy[2:3])[0, :]
+        self.base_rot_mat_only_yaw = quat_to_rot_mat(base_quat_only_yaw)
+        
+        jacobians = self.compute_jacobian()
+        self.jacobian[0:3, 0:3] = jacobians[0, :, :]
+        self.jacobian[3:6, 3:6] = jacobians[1, :, :]
+        self.jacobian[6:9, 6:9] = jacobians[2, :, :]
+        self.jacobian[9:12, 9:12] = jacobians[3, :, :]
 
     def check_termination(self):
         gravity_rot = quat_rotate(self.base_quat, np.array([0.0, 0.0, 1.0], dtype=np.float32))
         if gravity_rot[2] < 0 or self.go1_interface.terminate():
             self.termination = True
             exit(-1)
+
+
+    def compute_foot_pos_hip_frame(self, dof_pos=None, l1=None):
+        """
+        forward kinematics
+        :param dof_pos: leg dof pos, ndarray, (n, 3)
+        :param l1: hip link length, ndarray, (n,)
+        :return: foot pos hip frame, ndarray, (n, 3)
+        """
+        if dof_pos is None:
+            dof_pos = self.dof_pos[self.leg_idx].reshape((4, 3))
+        if l1 is None:
+            l1 = self.l1
+
+        # 轮子视为球体的FK
+        # q1, q2, q3 = dof_pos[:, 0], dof_pos[:, 1], dof_pos[:, 2]
+        # roll = self.base_rpy[0]
+        # pitch = self.base_rpy[1]
+        # alpha, k, r, l2, l3 = self.alpha, self.k, self.r, self.l2, self.l3
+        # Cx, Cy, Sx, Sy = np.cos(roll), np.cos(pitch), np.sin(roll), np.sin(pitch)
+        # C1, C2, C3 = np.cos(q1), np.cos(q2), np.cos(q3 + alpha)
+        # S1, S2, S3 = np.sin(q1), np.sin(q2), np.sin(q3 + alpha)
+        # C23, S23 = np.cos(q2 + q3 + alpha), np.sin(q2 + q3 + alpha)
+        # off_x = - l2 * S2 + r * Sy - k * S23
+        # off_y = + l1 * C1 + l2 * C2 * S1 - r * Cy * Sx + k * C23 * S1
+        # off_z = + l1 * S1 - l2 * C2 * C1 - r * Cy * Cx - k * C23 * C1
+        # foot_pos_hip_frame = np.stack([off_x, off_y, off_z], axis=1)
+
+        # 轮子视为薄圆盘的FK, 但认为base水平
+        q1, q2, q3 = dof_pos[:, 0], dof_pos[:, 1], dof_pos[:, 2]
+        C1, C2 = np.cos(q1), np.cos(q2)
+        S1, S2 = np.sin(q1), np.sin(q2)
+        C23, S23 = np.cos(q2 + q3), np.sin(q2 + q3)
+        l1C1, l1S1 = l1 * C1, l1 * S1
+        l2C2, l2S2 = self.l2 * C2, self.l2 * S2
+        l3d1C23, l3d1S23 = (self.l3 + self.d1) * C23, (self.l3 + self.d1) * S23
+        d2C23, d2S23 = self.d2 * C23, self.d2 * S23
+        p1, p2 = (+ l2C2 + l3d1C23 - d2S23 + self.r), (- l2S2 - l3d1S23 - d2C23)
+        p1C1, p1S1 = p1 * C1, p1 * S1
+        off_x, off_y, off_z = p2, l1C1 + p1S1, l1S1 - p1C1
+        foot_pos_hip_frame = np.stack([off_x, off_y, off_z], axis=1)
+
+        return foot_pos_hip_frame
+    
+    def compute_jacobian(self, dof_pos=None, l1=None):
+        """
+        differential kinematics
+        :param dof_pos: leg dof pos, ndarray, (n, 3)
+        :param l1: hip link length, ndarray, (n,)
+        :return: jacobian, ndarray, (n, 3, 3)
+        """
+        if dof_pos is None:
+            dof_pos = self.dof_pos[self.leg_idx].reshape((4, 3))
+        if l1 is None:
+            l1 = self.l1
+
+        # 轮子视为球体的DK
+        # alpha, k, r, l2, l3 = self.alpha, self.k, self.r, self.l2, self.l3
+        # q1, q2, q3 = dof_pos[:, 0], dof_pos[:, 1], dof_pos[:, 2]
+        # C1, C2, C3 = np.cos(q1), np.cos(q2), np.cos(q3 + alpha)
+        # S1, S2, S3 = np.sin(q1), np.sin(q2), np.sin(q3 + alpha)
+        # C23, S23 = np.cos(q2 + q3 + alpha), np.sin(q2 + q3 + alpha)
+        # jacobians = np.zeros(shape=(4, 3, 3), dtype=np.float32)
+        # jacobians[:, 0, 0] = 0.0
+        # jacobians[:, 0, 1] = -l2 * C2 - C23 * k
+        # jacobians[:, 0, 2] = -C23 * k
+        # jacobians[:, 1, 0] = l2 * C1 * C2 - l1 * S1 + C1 * C23 * k
+        # jacobians[:, 1, 1] = -S1 * (S23 * k + l2 * S2)
+        # jacobians[:, 1, 2] = -S23 * S1 * k
+        # jacobians[:, 2, 0] = l1 * C1 + l2 * C2 * S1 + C23 * S1 * k
+        # jacobians[:, 2, 1] = C1 * (S23 * k + l2 * S2)
+        # jacobians[:, 2, 2] = S23 * C1 * k
+
+        # 轮子视为薄圆盘的DK, 但认为base水平
+        q1, q2, q3 = dof_pos[:, 0], dof_pos[:, 1], dof_pos[:, 2]
+        C1, C2 = np.cos(q1), np.cos(q2)
+        S1, S2 = np.sin(q1), np.sin(q2)
+        C23, S23 = np.cos(q2 + q3), np.sin(q2 + q3)
+        l1C1, l1S1 = l1 * C1, l1 * S1
+        l2C2, l2S2 = self.l2 * C2, self.l2 * S2
+        l3d1C23, l3d1S23 = (self.l3 + self.d1) * C23, (self.l3 + self.d1) * S23
+        d2C23, d2S23 = self.d2 * C23, self.d2 * S23
+        p1, p2 = (+ l2C2 + l3d1C23 - d2S23 + self.r), (- l2S2 - l3d1S23 - d2C23)
+        p1C1, p1S1 = p1 * C1, p1 * S1
+        p1q2, p1q3 = (- l2S2 - l3d1S23 - d2C23), (- l3d1S23 - d2C23)
+        p2q2, p2q3 = (- l2C2 - l3d1C23 - d2S23), (- l3d1C23 + d2S23)
+        jacobians = np.zeros(shape=(dof_pos.shape[0], 3, 3), dtype=np.float32)
+        jacobians[:, 0, 0] = + 0.0
+        jacobians[:, 0, 1] = + p2q2
+        jacobians[:, 0, 2] = + p2q3
+        jacobians[:, 1, 0] = - l1S1 + p1C1
+        jacobians[:, 1, 1] = + p1q2 * S1
+        jacobians[:, 1, 2] = - p1q3 * S1
+        jacobians[:, 2, 0] = + l1C1 + p1S1
+        jacobians[:, 2, 1] = - p1q2 * C1
+        jacobians[:, 2, 2] = - p1q3 * C1
+
+        return jacobians

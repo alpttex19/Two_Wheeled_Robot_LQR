@@ -1,6 +1,5 @@
 import numpy as np
 import mujoco as mj
-from utils.state_estimator import RobotStateEstimator
 
 from config.go2_conf import Go2_Conf
 
@@ -27,8 +26,6 @@ class Wheeled_Go2:
         self.default_joint_pos = Go2_Conf.default_joint_pos
         self.base_quat = np.zeros(shape=(4,), dtype=np.float32)
 
-        self.state_estimator = RobotStateEstimator(self, use_external_contact_estimator=False)
-
     def reset(self):
         if self.env_type=='mujoco':
             # reset qpos for floating base
@@ -41,8 +38,6 @@ class Wheeled_Go2:
                                     'vel': np.zeros(shape=16, dtype=np.float32),
                                     'kd': np.zeros(shape=16, dtype=np.float32) + 1.0,
                                     'tor': np.zeros(shape=16, dtype=np.float32)})
-        
-        self.state_estimator.reset()
 
     def unpack_raw_state(self):
         if self.env_type=='mujoco':

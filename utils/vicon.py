@@ -6,8 +6,7 @@ import numpy as np
 import rospy
 from geometry_msgs.msg import PoseStamped
 
-from utils import quat_mul, quat_rotate, quat_rotate_inverse
-
+from .isaacgym_utils import quat_mul, quat_rotate, quat_rotate_inverse
 
 np.set_printoptions(formatter={'float': '{: .3f}'.format})
 

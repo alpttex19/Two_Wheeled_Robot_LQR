@@ -25,21 +25,23 @@ Floating_base_vel_offset = 6
 # 数据队列，用于线程间通信
 data_queue = queue.Queue(maxsize=100)
 
-class StandingDog(Wheeled_Go2):
+class StandingDog(Wheeled_Go1):
     def __init__(self, env_type):
         super().__init__(env_type)        
         self.env_type = env_type
-        self.viewer = mj_viewer.launch_passive(
-            self.model, self.mj_data, show_left_ui=False, show_right_ui=False
-        )
+        self.do_visualize = False
+        if self.do_visualize:
+            self.viewer = mj_viewer.launch_passive(
+                self.model, self.mj_data, show_left_ui=False, show_right_ui=False
+            )
         if self.env_type == 'mujoco':
-            self.set_viewer_camera(body_name=self.base_body_name)
+            if self.do_visualize:
+                self.set_viewer_camera(body_name=self.base_body_name)
         self.constant_buffers()
         self.reset()
     
 
     def constant_buffers(self):
-        self.base_link_com = self.mj_data.subtree_com[1] # 0是世界，1是base_link
         self.base_link_mass = self.model.body_mass[1]
         self.R_wheel_id = [mj.mj_name2id(self.model, mj.mjtObj.mjOBJ_BODY, self.R_wheel_name[0]),
                             mj.mj_name2id(self.model, mj.mjtObj.mjOBJ_BODY, self.R_wheel_name[1])]
@@ -79,7 +81,8 @@ class StandingDog(Wheeled_Go2):
         com, total_mass = self.com
         wheels_com, wheels_mass = self.wheels_com
         # 质心与两个轮子中心的距离
-        L = np.linalg.norm(self.base_link_com - wheels_com)
+        base_link_com  = self.mj_data.subtree_com[1]
+        L = np.linalg.norm(base_link_com - wheels_com)
         # 轮子半径
         r = self.wheel_radius
         # 两个轮子之间的距离
@@ -165,10 +168,11 @@ class StandingDog(Wheeled_Go2):
         return u, y_sum_term
 
     def compute_motor_ctrl(self, K):
+        # 下一时刻的关节位置，速度，力矩
         desired_motor_pos = np.zeros(shape=16, dtype=np.float32)
         desired_motor_vel = np.zeros(shape=16, dtype=np.float32)
         desired_motor_torque = np.zeros(shape=16, dtype=np.float32)
-        
+
         u, y_sum_term = self.compute_R_wheel_ctrl(K)
         if self.robot_model == 'go1w':
             u[0] = -u[0]
@@ -204,6 +208,11 @@ class StandingDog(Wheeled_Go2):
             self.mj_data.ctrl = final_tor
             mj.mj_step(self.model, self.mj_data)
         elif self.env_type == 'real':
+            # 将实机的状态迁移到另一个仿真环境中，做正向运动学
+            self.mj_data_for_cmpt.qpos = np.concatenate([self.base_pos, self.base_quat[3:4], self.base_quat[0:3], self.dof_pos])
+            self.mj_data_for_cmpt.qvel = np.concatenate([self.base_lin_vel, self.base_ang_vel, self.dof_vel])
+            mj.mj_forward(self.model_for_cmpt, self.mj_data_for_cmpt)
+            
             assert ctrl is not None
             self.send_leg_motor_command(ctrl=ctrl)
             # TODO:需要改成MIT模式，并对代码进行修改
@@ -214,19 +223,21 @@ class StandingDog(Wheeled_Go2):
         if self.env_type=='mujoco':
             self.send_motor_command(ctrl)
             self.unpack_raw_state()
-            if self.robot_model=='go1w':
-                self.state_estimator.update()
-            if not self.viewer.is_running():
-                self.viewer.close
-                return
-            self.render_points()
-            self.viewer.sync()
+            self.derive_state()
+            self.state_estimator.update()
+            self.check_termination()
+            if self.do_visualize:
+                if not self.viewer.is_running():
+                    self.viewer.close
+                    return
+                self.render_points()
+                self.viewer.sync()
         elif self.env_type=='real':
             self.send_motor_command(ctrl)
             self.unpack_raw_state()
-            if self.robot_model=='go1w':
-                self.state_estimator.update()
-
+            self.derive_state()
+            self.state_estimator.update()
+            self.check_termination()
     
     def step(self, sim_time):
         """
@@ -268,9 +279,15 @@ class StandingDog(Wheeled_Go2):
             return angle_diff, angle_val, angle_integral
             
         else:
-            RR_wheel_com = self.mj_data.subtree_com[self.R_wheel_id[0]]
-            RL_wheel_com = self.mj_data.subtree_com[self.R_wheel_id[1]]
-            com2wheel_angle = compute_angle(self.base_link_com, RR_wheel_com, RL_wheel_com, axis=axis)
+            if self.env_type == "mujoco":
+                RR_wheel_com = self.mj_data.subtree_com[self.R_wheel_id[0]]
+                RL_wheel_com = self.mj_data.subtree_com[self.R_wheel_id[1]]
+                base_com = self.mj_data.subtree_com[1]
+            elif self.env_type == "real":
+                RR_wheel_com = self.mj_data_for_cmpt.subtree_com[self.R_wheel_id[0]]
+                RL_wheel_com = self.mj_data_for_cmpt.subtree_com[self.R_wheel_id[1]]
+                base_com = self.mj_data_for_cmpt.subtree_com[1]
+            com2wheel_angle = compute_angle(base_com, RR_wheel_com, RL_wheel_com, axis=axis)
             angle_val = np.pi / 2 - com2wheel_angle
             angle_diff = (angle_val - last_angle_val)/self.sim_dt
             angle_integral += angle_val
@@ -316,8 +333,9 @@ class StandingDog(Wheeled_Go2):
         )           
 
     def close(self):
-        self.viewer.close()
-
+        if self.do_visualize:   
+            self.viewer.close()
+    
     @property
     def wheels_com(self):
         """calculate the center of mass (CoM) of the wheels in world frame."""
