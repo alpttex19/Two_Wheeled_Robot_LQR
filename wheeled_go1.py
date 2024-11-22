@@ -7,7 +7,6 @@ from config.go1_conf import Go1_Conf
 from utils.state_estimator import RobotStateEstimator
 
 import go1_interface
-from utils.vicon import Vicon
 from utils.isaacgym_utils import quat_to_rpy, quat_rotate, quat_to_rot_mat, quat_from_rpy
 
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -33,6 +32,7 @@ class Wheeled_Go1:
         if self.env_type == 'real':
             self.go1_interface = go1_interface.RobotInterface(0xFF)
             if self.use_vicon:
+                from utils.vicon import Vicon
                 self.vicon = Vicon()
                 self.vicon.reset()  # reset时请保持机器狗背部水平地标准趴姿在地上 
         self.state_estimator = RobotStateEstimator(self, use_external_contact_estimator=False)
