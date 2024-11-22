@@ -1,2 +1,2 @@
-reports/
-MUJOCO_LOG.TXT
+./reports
+./MUJOCO_LOG.TXT
