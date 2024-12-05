@@ -27,7 +27,7 @@ Floating_base_vel_offset = 6
 # 数据队列，用于线程间通信
 data_queue = queue.Queue(maxsize=100)
 
-class StandingDog(Wheeled_Go1):
+class StandingDog(Wheeled_Go2):
     def __init__(self, env_type):
         super().__init__(env_type)        
         self.env_type = env_type

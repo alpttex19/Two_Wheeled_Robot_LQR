@@ -48,3 +48,6 @@ class Wheeled_Go2:
 
     def derive_state(self):
         pass
+
+    def check_termination(self):
+        pass
