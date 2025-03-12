@@ -13,6 +13,7 @@ from utils.kalmanfilter import SensorFusionKalman
 from utils.path_plan import PathPlan
 from utils.utils import compute_angle, render_sphere, plot_list, is_forward
 from utils.key_board import control_car
+from utils.joysticks_input import XboxController
 from utils.utils import oscilloscope
 from utils.isaacgym_utils import quat_rotate
 
@@ -35,6 +36,7 @@ class StandingDog(Wf_Tron1a):
         if self.env_type == "mujoco":
             if self.do_visualize:
                 self.set_viewer_camera(body_name=self.base_body_name)
+        self.joy = XboxController()
         self.constant_buffers()
         self.reset()
 
@@ -134,12 +136,12 @@ class StandingDog(Wf_Tron1a):
                 [0, 0],
                 [-(1 + 1 / r), -(1 + 1 / r)],
                 [0, 0],
-                [1 / r, -1 / r],
+                [-1 / r, 1 / r],
             ]
         )
         A = np.linalg.inv(A_1).dot(A_2)
         B = np.linalg.inv(A_1).dot(B_1)
-        Q = np.diag([1, 1, 100, 100, 1, 1])
+        Q = np.diag([1, 10, 100, 100, 1, 1])
         R = np.array([[1, 0], [0, 1]])
         K, _, _ = control.lqr(A, B, Q, R)
         print(f"K={K}")
@@ -152,12 +154,25 @@ class StandingDog(Wf_Tron1a):
         imu_gyro = self.mj_data.sensor("gyro").data
         imu_acc = self.mj_data.sensor("acc").data
 
-        angle_diff = imu_gyro[1]
+        angle_diff = imu_gyro[1]  # 绕y轴
         angle_val = imu_euler[1]
 
-        yangle_diff = imu_gyro[0]
+        yangle_diff = imu_gyro[0]  # 绕x轴
         yangle_val = imu_euler[0]
-        logger.warning(f"imu_euler={imu_euler}, imu_gyro={imu_gyro}, imu_acc={imu_acc}")
+
+        zangle_diff = imu_gyro[2]  # 绕z轴
+        zangle_val = imu_euler[2]
+        # 卡尔曼滤波
+        # self.kalman_filter.predict()
+        # estimated_state = self.kalman_filter.update(angle_val, angle_diff)
+        # angle_val, angle_diff = estimated_state[0], estimated_state[1]
+
+        # self.kalman_filter.predict()
+        # estimated_state = self.kalman_filter.update(yangle_val, yangle_diff)
+        # yangle_val, yangle_diff = estimated_state[0], estimated_state[1]
+        logger.warning(
+            f"imu_euler={np.round(imu_euler, 3)}, imu_gyro={np.round(imu_gyro, 3)}, imu_acc={np.round(imu_acc, 3)}"
+        )
         """
         # 利用baselink中心与轮子质心的连线与z轴夹角作为目标角度
         angle_diff, angle_val, self.angle_integral = self.compute_angle_diff_inter(
@@ -170,6 +185,11 @@ class StandingDog(Wf_Tron1a):
             self.last_yangle_val, self.yangle_integral, "y"
         )
         self.last_yangle_val = yangle_val
+        # NOTE: 车的偏航角与偏航角速度
+        zangle_diff, zangle_val, self.zangle_integral = self.compute_angle_diff_inter(
+            self.last_zangle_val, self.zangle_integral, "z"
+        )
+        self.last_zangle_val = zangle_val
         """
         yangle_kp, yangle_ki, yangle_kd = 0.1, 0, 0.1
         y_sum_term = (
@@ -177,12 +197,6 @@ class StandingDog(Wf_Tron1a):
             + yangle_ki * self.yangle_integral
             + yangle_kd * yangle_diff
         )
-
-        # NOTE: 车的偏航角与偏航角速度
-        zangle_diff, zangle_val, self.zangle_integral = self.compute_angle_diff_inter(
-            self.last_zangle_val, self.zangle_integral, "z"
-        )
-        self.last_zangle_val = zangle_val
 
         # 轮子的速度
         if self.robot_model == "go1w":
@@ -200,6 +214,7 @@ class StandingDog(Wf_Tron1a):
         self.wheel_pos += self.sim_dt * wheel_vel
 
         # 卡尔曼滤波
+        self.kalman_filter.predict()
         estimated_state = self.kalman_filter.update(wheel_vel, angle_diff)
         wheel_vel, angle_diff = estimated_state[0], estimated_state[1]
 
@@ -209,15 +224,23 @@ class StandingDog(Wf_Tron1a):
             wheel_vel,
             angle_val,
             angle_diff,
-            0,  # zangle_val,
-            0,  # zangle_diff,
+            zangle_val,
+            zangle_diff,
         )
-        x = np.array([x_1, x_2, x_3, x_4, x_5, x_6])
+        (
+            x_vel_command,
+            y_vel_command,
+            yaw_vel_command,
+            Mode_pressed,
+            Y_pressed,
+        ) = self.joy.read()
+        self.joy.reset_button_pressed()
+        x = np.array([x_1, x_2 - x_vel_command, x_3, x_4, x_5 - yaw_vel_command, x_6])
         u = -K.dot(x)
         # data_queue.put(np.array([x_1, x_2, x_3, x_4, x_5, x_6]))
         # input("-----------------------------------")
         # input(f"Press any key to ")
-        logger.warning(f"x = {x},u={u}")
+        logger.warning(f"x = {np.round(x, 3)}, u={np.round(u,3)}")
         return u, y_sum_term
 
     def compute_motor_ctrl(self, K):
@@ -233,7 +256,6 @@ class StandingDog(Wf_Tron1a):
         if self.robot_model == "go1w":
             u[0] = -u[0]  # go1 and go2 have little difference
 
-        logger.warning(torq_diff2leg)
         desired_motor_pos = self.default_joint_pos
         desired_motor_pos[self.knee_idx[0]] = self.default_joint_pos[
             self.knee_idx[0]
@@ -242,10 +264,10 @@ class StandingDog(Wf_Tron1a):
             self.knee_idx[1]
         ]  # + y_sum_term
         desired_motor_torque[self.wheel_idx[:]] = u
-        # desired_motor_torque[self.thigh_idx[:]] = [
-        #     -((torq_diff2leg / 2) / self.r) * 0.7,
-        #     ((torq_diff2leg / 2) / self.r) * 0.7,
-        # ]
+        desired_motor_torque[self.thigh_idx[:]] = [
+            ((torq_diff2leg / 2) / self.r) * 0.7,
+            ((torq_diff2leg / 2) / self.r) * 0.7,
+        ]
 
         kp = np.zeros(shape=8, dtype=np.float32) + 500
         kd = np.zeros(shape=8, dtype=np.float32) + 5.0
