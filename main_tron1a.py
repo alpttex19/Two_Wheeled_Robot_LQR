@@ -141,7 +141,7 @@ class StandingDog(Wf_Tron1a):
         )
         A = np.linalg.inv(A_1).dot(A_2)
         B = np.linalg.inv(A_1).dot(B_1)
-        Q = np.diag([1, 10, 100, 100, 1, 1])
+        Q = np.diag([1, 100, 100, 100, 1, 1])
         R = np.array([[1, 0], [0, 1]])
         K, _, _ = control.lqr(A, B, Q, R)
         print(f"K={K}")

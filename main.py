@@ -16,6 +16,7 @@ from utils.kalmanfilter import SensorFusionKalman
 from utils.path_plan import PathPlan
 from utils.utils import compute_angle, render_sphere, plot_list, is_forward
 from utils.key_board import control_car
+from utils.joysticks_input import XboxController
 from utils.utils import oscilloscope
 from utils.isaacgym_utils import quat_rotate
 from loguru import logger
@@ -32,6 +33,7 @@ class StandingDog(Wheeled_Go2):
         super().__init__(env_type)
         self.env_type = env_type
         self.do_visualize = True
+        self.joy = XboxController()
         if self.do_visualize:
             self.viewer = mj_viewer.launch_passive(
                 self.model, self.mj_data, show_left_ui=False, show_right_ui=False
@@ -146,7 +148,7 @@ class StandingDog(Wheeled_Go2):
         )
         A = np.linalg.inv(A_1).dot(A_2)
         B = np.linalg.inv(A_1).dot(B_1)
-        Q = np.diag([1, 1000, 100, 100, 1, 100])
+        Q = np.diag([1, 1000, 100, 100, 100, 100])
         R = np.array([[1, 0], [0, 1]])
         K, _, _ = control.lqr(A, B, Q, R)
         print(f"K={K}")
@@ -202,9 +204,19 @@ class StandingDog(Wheeled_Go2):
             zangle_val,
             zangle_diff,
         )
-        x = np.array([x_1, x_2, x_3, x_4, x_5, x_6])
+        (
+            x_vel_command,
+            y_vel_command,
+            yaw_vel_command,
+            Mode_pressed,
+            Y_pressed,
+        ) = self.joy.read()
+        self.joy.reset_button_pressed()
+        x = np.array(
+            [x_1, x_2 - 0.5 * x_vel_command, x_3, x_4, x_5 - yaw_vel_command, x_6]
+        )
         u = -K.dot(x)
-        # data_queue.put(np.array([x_1, x_2, x_3, x_4, x_5, x_6]))
+        data_queue.put(np.array([x_5, yaw_vel_command]))
         # input(f"Press any key to ")
         logger.warning(f"x = {x},u={u}")
         return u, y_sum_term
@@ -449,10 +461,10 @@ def main():
     dog = StandingDog(env_type="mujoco")
     try:
         # 创建并启动绘图线程
-        dog.step(120)
-        # simulate_thread = threading.Thread(target=dog.step, args=(120,), daemon=True)
-        # simulate_thread.start()
-        # oscilloscope(data_queue, n_data=6)
+        # dog.step(120)
+        simulate_thread = threading.Thread(target=dog.step, args=(120,), daemon=True)
+        simulate_thread.start()
+        oscilloscope(data_queue, n_data=2)
     except Exception as e:
         print(f"error ={e}")
     finally:

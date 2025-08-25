@@ -60,7 +60,7 @@
             <geom name="base_collision" size="0.135 0.13 0.095" pos="0.03 0 -0.072" type="box" rgba="0 0 1 0" />
 
             <geom type="mesh" rgba="0.792157 0.819608 0.933333 1" mesh="arm_base_link"/>
-            <body name="arm_link1" pos="0 0 0.143" quat="0.707105 0 0 -0.707108">
+            <body name="arm_link1" pos="0 0 0.123" quat="0.707105 0 0 -0.707108">
             <inertial pos="0.00131676 0.000310289 -0.00922875" quat="0.557105 0.432155 0.377373 0.600388" mass="0.097868" diaginertia="9.25942e-05 8.3083e-05 7.69469e-05"/>
             <joint name="joint1" pos="0 0 0" axis="0 0 1" range="-2.618 2.618" actuatorfrcrange="-100 100"/>
             <geom type="mesh" rgba="0.792157 0.819608 0.933333 1" mesh="arm_link1"/>

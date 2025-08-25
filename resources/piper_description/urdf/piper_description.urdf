@@ -6,7 +6,7 @@
       <child link="base_link"/>
   </joint>
   <link name="base_link">
-    <!-- <inertial>
+    <inertial>
       <origin
         xyz="-0.00973928490005031 1.8312708928633E-06 0.0410140167677137"
         rpy="0 0 0" />
@@ -19,7 +19,7 @@
         iyy="0.000269447877479622"
         iyz="8.15167478685076E-09"
         izz="0.000222318286704" />
-    </inertial> -->
+    </inertial>
     <visual>
       <origin
         xyz="0 0 0"
